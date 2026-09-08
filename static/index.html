@@ -39,8 +39,8 @@
     <div class="nav-item active" onclick="nav('dashboard')"><span class="icon">◆</span> Dashboard</div>
     <div class="nav-item" onclick="nav('sessions')"><span class="icon">◉</span> Sessions <span class="badge" id="nav-sessions-count">0</span></div>
     <div class="nav-section">Library</div>
-    <div class="nav-item" onclick="nav('moves')"><span class="icon">✦</span> Sleights <span class="badge" id="nav-moves-count">0</span></div>
     <div class="nav-item" onclick="nav('tricks')"><span class="icon">◈</span> Tricks <span class="badge" id="nav-tricks-count">0</span></div>
+    <div class="nav-item" onclick="nav('moves')"><span class="icon">✦</span> Sleights <span class="badge" id="nav-moves-count">0</span></div>
     <div class="nav-section">Inspire</div>
     <div class="nav-item" onclick="nav('ideas')"><span class="icon">✧</span> Ideas</div>
     <div id="ideas-nav-favs"></div>
@@ -65,15 +65,15 @@
           <div class="stat-label">Total Sessions</div>
           <div class="stat-sub" id="dash-last-session">No sessions yet</div>
         </div>
-        <div class="stat-card" data-icon="◈">
-          <div class="stat-val" id="dash-tricks">0</div>
-          <div class="stat-label">Tricks Tracked</div>
-          <div class="stat-sub" id="dash-tricks-perf">— performance ready</div>
-        </div>
         <div class="stat-card" data-icon="✦">
           <div class="stat-val" id="dash-moves">0</div>
           <div class="stat-label">Sleights Tracked</div>
           <div class="stat-sub" id="dash-moves-perf">— performance ready</div>
+        </div>
+        <div class="stat-card" data-icon="◈">
+          <div class="stat-val" id="dash-tricks">0</div>
+          <div class="stat-label">Tricks Tracked</div>
+          <div class="stat-sub" id="dash-tricks-perf">— performance ready</div>
         </div>
         <div class="stat-card" data-icon="◷">
           <div class="stat-val" id="dash-hours">0</div>
@@ -514,15 +514,15 @@
       <div class="modal-body">
         <p style="font-size:12px;color:var(--text3);margin-bottom:18px;">What are you practicing today?</p>
         <div class="category-cards">
-          <div class="category-card" id="cat-moves" onclick="selectSessionCategory('moves')">
-            <div class="cat-icon">✦</div>
-            <div class="cat-title">Sleights</div>
-            <div class="cat-sub">Controls, shuffles, palms, forces</div>
-          </div>
           <div class="category-card" id="cat-tricks" onclick="selectSessionCategory('tricks')">
             <div class="cat-icon">◈</div>
             <div class="cat-title">Tricks</div>
             <div class="cat-sub">Full tricks, routines, performance sets</div>
+          </div>
+          <div class="category-card" id="cat-moves" onclick="selectSessionCategory('moves')">
+            <div class="cat-icon">✦</div>
+            <div class="cat-title">Sleights</div>
+            <div class="cat-sub">Controls, shuffles, palms, forces</div>
           </div>
         </div>
       </div>
