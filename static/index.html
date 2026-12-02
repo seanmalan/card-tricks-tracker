@@ -5,9 +5,23 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Card Shark</title>
 <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,700;1,400&family=JetBrains+Mono:wght@300;400;500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/static/style.css?v=4">
+<link rel="stylesheet" href="/static/style.css?v=5">
 </head>
 <body>
+
+<!-- LOGIN OVERLAY (shown when the API returns 401) -->
+<div class="login-overlay" id="login-overlay">
+  <div class="login-box">
+    <div class="login-logo"><span>♠</span> Card Shark</div>
+    <div class="login-sub">Sign in to your practice tracker</div>
+    <div class="login-form">
+      <input type="text" id="login-username" placeholder="Username" autocomplete="username" autocapitalize="none">
+      <input type="password" id="login-password" placeholder="Password" autocomplete="current-password">
+      <button class="btn btn-primary login-btn" id="login-submit" onclick="doLogin()">Sign In</button>
+      <div class="login-error" id="login-error"></div>
+    </div>
+  </div>
+</div>
 
 <div class="app">
 
@@ -468,7 +482,29 @@
         <div class="page-title">Settings</div>
         <div class="page-subtitle">Preferences</div>
       </div>
+
       <div class="panel" style="max-width:480px">
+        <div class="panel-title">Account</div>
+        <p style="font-size:12px;color:var(--text2);margin-bottom:16px;line-height:1.6">
+          Signed in as <strong id="account-username">—</strong>. Each account has its own sessions, tricks and sleights.
+        </p>
+        <button class="btn btn-sm" onclick="doLogout()">⎋ Sign Out</button>
+      </div>
+
+      <div class="panel" style="max-width:480px;margin-top:20px">
+        <div class="panel-title">Change Password</div>
+        <div style="display:flex;flex-direction:column;gap:10px;max-width:280px">
+          <input type="password" id="pw-current" placeholder="Current password" autocomplete="current-password">
+          <input type="password" id="pw-new" placeholder="New password (min 6 chars)" autocomplete="new-password">
+          <input type="password" id="pw-confirm" placeholder="Confirm new password" autocomplete="new-password">
+          <div>
+            <button class="btn btn-primary btn-sm" onclick="changePassword()">Update Password</button>
+            <span id="pw-saved-msg" style="font-size:11px;color:var(--green);display:none">Password updated!</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel" style="max-width:480px;margin-top:20px">
         <div class="panel-title">Brush-Up Reminder</div>
         <p style="font-size:12px;color:var(--text2);margin-bottom:16px;line-height:1.6">
           Show a trick in "Needs Brushing Up" on the dashboard if it hasn't been practiced for this many days.
@@ -792,6 +828,6 @@
   </div>
 </div>
 
-<script src="/static/app.js?v=4" defer></script>
+<script src="/static/app.js?v=5" defer></script>
 </body>
 </html>

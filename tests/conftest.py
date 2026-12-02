@@ -29,10 +29,20 @@ def db(data_dir):
 
 
 @pytest.fixture
-def client(db):
+def uid(db):
+    """The first user in the fresh DB. Being first, it claims any legacy
+    (pre-account) rows, exactly like a real migration."""
+    return db.create_user("test", "testpass123")
+
+
+@pytest.fixture
+def client(db, uid):
     import importlib
     import app as app_module
     importlib.reload(app_module)
     flask_app = app_module.create_app()
     flask_app.config["TESTING"] = True
-    return flask_app.test_client()
+    c = flask_app.test_client()
+    r = c.post("/api/auth/login", json={"username": "test", "password": "testpass123"})
+    assert r.status_code == 200
+    return c

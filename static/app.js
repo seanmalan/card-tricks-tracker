@@ -1,4 +1,6 @@
 // ---- API HELPERS ----
+let _loginShowing = false;
+
 async function api(method, path, body = null) {
   const opts = { method, headers: {} };
   if (body !== null) {
@@ -13,6 +15,12 @@ async function api(method, path, body = null) {
     alert('Network error — could not reach the server.');
     return null;
   }
+  if (res.status === 401 && path !== '/auth/login' && !_loginShowing) {
+    // Session expired or never logged in: show the login screen instead of
+    // an error alert. The login handler reloads all data on success.
+    showLogin();
+    return null;
+  }
   if (!res.ok) {
     let msg = `Request failed (${res.status})`;
     try {
@@ -20,12 +28,80 @@ async function api(method, path, body = null) {
       if (err && err.error) msg = err.error;
     } catch (_) { /* response wasn't JSON */ }
     console.error('API error', path, res.status, msg);
-    alert(msg);
+    if (!_loginShowing) alert(msg);
     return null;
   }
   try { return await res.json(); }
   catch (_) { return null; }
 }
+
+// ---- AUTH ----
+
+function showLogin(message) {
+  _loginShowing = true;
+  const overlay = document.getElementById('login-overlay');
+  if (overlay) overlay.classList.add('open');
+  const errEl = document.getElementById('login-error');
+  if (errEl) errEl.textContent = message || '';
+  const userEl = document.getElementById('login-username');
+  if (userEl) userEl.focus();
+}
+
+async function doLogin() {
+  const errEl  = document.getElementById('login-error');
+  const userEl = document.getElementById('login-username');
+  const passEl = document.getElementById('login-password');
+  const btn    = document.getElementById('login-submit');
+  const username = (userEl.value || '').trim();
+  const password = passEl.value || '';
+  if (!username || !password) {
+    errEl.textContent = 'Enter your username and password.';
+    return;
+  }
+  btn.disabled = true;
+  errEl.textContent = '';
+  const res = await api('POST', '/auth/login', { username, password });
+  btn.disabled = false;
+  if (!res) return;  // error message already shown by api()
+  _loginShowing = false;
+  document.getElementById('login-overlay').classList.remove('open');
+  passEl.value = '';
+  document.getElementById('account-username').textContent = res.username;
+  loadAll();
+}
+
+async function doLogout() {
+  await api('POST', '/auth/logout');
+  sessions = []; moves = []; tricks = []; dashData = {}; settings = {};
+  showLogin();
+}
+
+async function changePassword() {
+  const current = document.getElementById('pw-current').value;
+  const newpw  = document.getElementById('pw-new').value;
+  const confirm = document.getElementById('pw-confirm').value;
+  const msg = document.getElementById('pw-saved-msg');
+  msg.style.display = 'none';
+  if (newpw.length < 6) { alert('New password must be at least 6 characters.'); return; }
+  if (newpw !== confirm) { alert('New passwords do not match.'); return; }
+  const res = await api('POST', '/auth/password', { current, new: newpw });
+  if (!res) return;
+  document.getElementById('pw-current').value = '';
+  document.getElementById('pw-new').value = '';
+  document.getElementById('pw-confirm').value = '';
+  msg.style.display = 'inline';
+  setTimeout(() => { msg.style.display = 'none'; }, 3000);
+}
+
+// Submit the login form on Enter
+document.addEventListener('DOMContentLoaded', () => {
+  const overlay = document.getElementById('login-overlay');
+  if (overlay) {
+    overlay.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') doLogin();
+    });
+  }
+});
 
 // ---- HTML / URL ESCAPING ----
 function escapeHTML(s) {
@@ -1418,5 +1494,8 @@ function setTheme(name) {
 tickClock();
 setInterval(tickClock, 30 * 1000);
 loadAll();
+api('GET', '/auth/me').then(u => {
+  if (u) document.getElementById('account-username').textContent = u.username;
+});
 renderIdeasNav();
 setTheme(localStorage.getItem('theme') || 'default');

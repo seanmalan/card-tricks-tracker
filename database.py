@@ -1,6 +1,9 @@
 import sqlite3
 import os
+import secrets
 from datetime import date, timedelta
+
+from werkzeug.security import check_password_hash, generate_password_hash
 
 
 def get_db_path():
@@ -91,13 +94,64 @@ def init_db():
     """)
 
     c.execute("""
-        CREATE TABLE IF NOT EXISTS settings (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            password_hash TEXT NOT NULL,
+            created_at TEXT NOT NULL
         )
     """)
 
-    c.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('brush_up_days', '14')")
+    # Per-user ownership on all data tables. Rows from before accounts
+    # existed keep user_id NULL until the first user is created, which
+    # claims them (see create_user).
+    for table in ("sessions", "moves", "tricks"):
+        try:
+            c.execute(
+                f"ALTER TABLE {table} ADD COLUMN user_id INTEGER REFERENCES users(id)"
+            )
+        except sqlite3.OperationalError:
+            pass
+
+    # Settings become per-user (PK includes user_id). Rebuild the legacy
+    # single-user table in place if this DB predates accounts.
+    c.execute(
+        """
+        CREATE TABLE IF NOT EXISTS settings (
+            user_id INTEGER,
+            key TEXT NOT NULL,
+            value TEXT NOT NULL,
+            PRIMARY KEY (user_id, key)
+        )
+        """
+    )
+    settings_cols = [r[1] for r in c.execute("PRAGMA table_info(settings)").fetchall()]
+    if "user_id" not in settings_cols:
+        c.execute("ALTER TABLE settings RENAME TO settings_legacy")
+        c.execute(
+            """
+            CREATE TABLE settings (
+                user_id INTEGER,
+                key TEXT NOT NULL,
+                value TEXT NOT NULL,
+                PRIMARY KEY (user_id, key)
+            )
+            """
+        )
+        c.execute(
+            "INSERT OR IGNORE INTO settings (user_id, key, value) "
+            "SELECT NULL, key, value FROM settings_legacy"
+        )
+        c.execute("DROP TABLE settings_legacy")
+
+    # Default brush-up window. Exists-check rather than INSERT OR IGNORE:
+    # NULL user_id rows are distinct to SQLite's unique index, so OR IGNORE
+    # would add a duplicate when a legacy (NULL) row already exists.
+    c.execute(
+        "INSERT INTO settings (user_id, key, value) "
+        "SELECT NULL, 'brush_up_days', '14' "
+        "WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key = 'brush_up_days')"
+    )
 
     # Migrate: add last_practiced and practice_count to moves if not present
     for col, definition in [("last_practiced", "TEXT"), ("practice_count", "INTEGER DEFAULT 0")]:
@@ -154,35 +208,187 @@ def rows_to_list(rows):
     return [dict(r) for r in rows]
 
 
+# ---- SECRET KEY (session cookie signing) ----
+
+def get_or_create_secret_key():
+    """A stable per-data-dir key so login sessions survive restarts. Lives
+    next to the database, never exported."""
+    path = os.path.join(os.path.dirname(get_db_path()), "secret_key")
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            key = f.read().strip()
+            if key:
+                return key
+    except FileNotFoundError:
+        pass
+    key = secrets.token_hex(32)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(key)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return key
+
+
+# ---- USERS ----
+
+def create_user(username, password):
+    """Create an account. The FIRST user in a database claims all rows that
+    pre-date accounts (user_id NULL), so existing data becomes theirs.
+    Returns the new user id, or None if the username is taken."""
+    username = (username or "").strip()
+    if not username:
+        raise ValueError("Username is required")
+    if not password or len(password) < 6:
+        raise ValueError("Password must be at least 6 characters")
+    conn = get_connection()
+    c = conn.cursor()
+    n_users = c.execute("SELECT COUNT(*) AS n FROM users").fetchone()["n"]
+    exists = c.execute(
+        "SELECT id FROM users WHERE username = ? COLLATE NOCASE", (username,)
+    ).fetchone()
+    if exists:
+        conn.close()
+        return None
+    c.execute(
+        "INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?)",
+        (username, generate_password_hash(password), date.today().isoformat()),
+    )
+    user_id = c.lastrowid
+    if n_users == 0:
+        # First user: adopt all pre-account rows. Settings first drop
+        # duplicate NULL rows per key (SQLite treats NULLs as distinct, so
+        # legacy duplicates can exist) keeping the newest per key.
+        c.execute(
+            "DELETE FROM settings WHERE user_id IS NULL AND rowid NOT IN "
+            "(SELECT MAX(rowid) FROM settings WHERE user_id IS NULL GROUP BY key)"
+        )
+        for table in ("sessions", "moves", "tricks"):
+            c.execute(f"UPDATE {table} SET user_id = ? WHERE user_id IS NULL", (user_id,))
+        c.execute("UPDATE settings SET user_id = ? WHERE user_id IS NULL", (user_id,))
+    c.execute(
+        "INSERT OR IGNORE INTO settings (user_id, key, value) VALUES (?, 'brush_up_days', '14')",
+        (user_id,),
+    )
+    conn.commit()
+    conn.close()
+    return user_id
+
+
+def ensure_user(username):
+    """Make sure `username` exists (used by desktop auto-login mode, which
+    has no way to type a password). Creates it with a random unguessable
+    password if missing. Returns the user id."""
+    username = (username or "").strip()
+    if not username:
+        raise ValueError("Username is required")
+    conn = get_connection()
+    row = conn.execute(
+        "SELECT id FROM users WHERE username = ? COLLATE NOCASE", (username,)
+    ).fetchone()
+    if row:
+        conn.close()
+        return row["id"]
+    conn.close()
+    return create_user(username, secrets.token_urlsafe(24))
+
+
+def verify_user(username, password):
+    """Return the user dict if the credentials match, else None. A wrong
+    username costs the same as a wrong password (single combined query)."""
+    conn = get_connection()
+    row = conn.execute(
+        "SELECT * FROM users WHERE username = ? COLLATE NOCASE",
+        ((username or "").strip(),),
+    ).fetchone()
+    conn.close()
+    if row is None:
+        # Burn roughly the same time as a hash check so timing can't reveal
+        # whether the username exists.
+        check_password_hash(
+            generate_password_hash("timing-equaliser"), password or ""
+        )
+        return None
+    if not check_password_hash(row["password_hash"], password or ""):
+        return None
+    return dict(row)
+
+
+def get_user(user_id):
+    conn = get_connection()
+    row = conn.execute("SELECT id, username, created_at FROM users WHERE id = ?", (user_id,)).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def get_user_by_username(username):
+    conn = get_connection()
+    row = conn.execute(
+        "SELECT id, username, created_at FROM users WHERE username = ? COLLATE NOCASE",
+        ((username or "").strip(),),
+    ).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def change_password(user_id, current_password, new_password):
+    """Returns True on success, False if the current password is wrong."""
+    if not new_password or len(new_password) < 6:
+        raise ValueError("New password must be at least 6 characters")
+    conn = get_connection()
+    row = conn.execute("SELECT password_hash FROM users WHERE id = ?", (user_id,)).fetchone()
+    if not row:
+        conn.close()
+        return False
+    if not check_password_hash(row["password_hash"], current_password or ""):
+        conn.close()
+        return False
+    conn.execute(
+        "UPDATE users SET password_hash = ? WHERE id = ?",
+        (generate_password_hash(new_password), user_id),
+    )
+    conn.commit()
+    conn.close()
+    return True
+
+
 # ---- SETTINGS ----
 
-def get_all_settings():
+def get_all_settings(user_id):
     conn = get_connection()
-    rows = conn.execute("SELECT key, value FROM settings").fetchall()
+    rows = conn.execute(
+        "SELECT key, value FROM settings WHERE user_id = ?", (user_id,)
+    ).fetchall()
     conn.close()
     return {r["key"]: r["value"] for r in rows}
 
-def set_setting(key, value):
+def set_setting(user_id, key, value):
     conn = get_connection()
-    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, str(value)))
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (user_id, key, value) VALUES (?, ?, ?)",
+        (user_id, key, str(value)),
+    )
     conn.commit()
     conn.close()
 
 
 # ---- SESSIONS ----
 
-def get_sessions():
+def get_sessions(user_id):
     """Active sessions only. Linked moves/tricks include soft-deleted ones so
     historical session views don't lose context."""
     conn = get_connection()
     rows = conn.execute(
-        "SELECT * FROM sessions WHERE deleted_at IS NULL ORDER BY date DESC, id DESC"
+        "SELECT * FROM sessions WHERE deleted_at IS NULL AND user_id = ? ORDER BY date DESC, id DESC",
+        (user_id,),
     ).fetchall()
 
     moves_by_session = {}
     for r in conn.execute(
         "SELECT sm.session_id, m.id, m.name, m.category "
-        "FROM session_moves sm JOIN moves m ON m.id = sm.move_id"
+        "FROM session_moves sm JOIN moves m ON m.id = sm.move_id WHERE m.user_id = ?",
+        (user_id,),
     ).fetchall():
         moves_by_session.setdefault(r["session_id"], []).append(
             {"id": r["id"], "name": r["name"], "category": r["category"]}
@@ -191,7 +397,8 @@ def get_sessions():
     tricks_by_session = {}
     for r in conn.execute(
         "SELECT st.session_id, t.id, t.name, t.status "
-        "FROM session_tricks st JOIN tricks t ON t.id = st.trick_id"
+        "FROM session_tricks st JOIN tricks t ON t.id = st.trick_id WHERE t.user_id = ?",
+        (user_id,),
     ).fetchall():
         tricks_by_session.setdefault(r["session_id"], []).append(
             {"id": r["id"], "name": r["name"], "status": r["status"]}
@@ -206,12 +413,11 @@ def get_sessions():
     conn.close()
     return result
 
-
-def get_session(session_id):
+def get_session(user_id, session_id):
     conn = get_connection()
     row = conn.execute(
-        "SELECT * FROM sessions WHERE id = ? AND deleted_at IS NULL",
-        (session_id,),
+        "SELECT * FROM sessions WHERE id = ? AND deleted_at IS NULL AND user_id = ?",
+        (session_id, user_id),
     ).fetchone()
     if not row:
         conn.close()
@@ -219,26 +425,27 @@ def get_session(session_id):
     s = dict(row)
     s["linked_moves"] = rows_to_list(conn.execute(
         "SELECT m.id, m.name, m.category FROM moves m "
-        "JOIN session_moves sm ON m.id = sm.move_id WHERE sm.session_id = ?",
-        (session_id,),
+        "JOIN session_moves sm ON m.id = sm.move_id WHERE sm.session_id = ? AND m.user_id = ?",
+        (session_id, user_id),
     ).fetchall())
     s["linked_tricks"] = rows_to_list(conn.execute(
         "SELECT t.id, t.name, t.status FROM tricks t "
-        "JOIN session_tricks st ON t.id = st.trick_id WHERE st.session_id = ?",
-        (session_id,),
+        "JOIN session_tricks st ON t.id = st.trick_id WHERE st.session_id = ? AND t.user_id = ?",
+        (session_id, user_id),
     ).fetchall())
     conn.close()
     return s
 
-def create_session(data):
+
+def create_session(user_id, data):
     """Insert a session and return its id with the linked-items dict."""
     conn = get_connection()
     today = date.today().isoformat()
     session_date = data["date"]
     c = conn.cursor()
     c.execute(
-        "INSERT INTO sessions (date, duration_mins, title, focus, notes, rating, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO sessions (date, duration_mins, title, focus, notes, rating, created_at, user_id) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         (
             session_date,
             data.get("duration", 0),
@@ -247,30 +454,43 @@ def create_session(data):
             data.get("notes", ""),
             data.get("rating", 0),
             today,
+            user_id,
         ),
     )
     session_id = c.lastrowid
 
+    # Only link items this user owns (silently drop any other ids).
+    def _owned_ids(table, ids):
+        if not ids:
+            return []
+        marks = ",".join("?" * len(ids))
+        return [r[0] for r in c.execute(
+            f"SELECT id FROM {table} WHERE id IN ({marks}) AND user_id = ?", (*ids, user_id)
+        ).fetchall()]
+
+    move_ids = _owned_ids("moves", data.get("move_ids", []))
+    trick_ids = _owned_ids("tricks", data.get("trick_ids", []))
+
     # last_practiced uses the session's date so backfilled sessions don't
     # falsely reset the brush-up clock to today.
-    for move_id in data.get("move_ids", []):
+    for move_id in move_ids:
         c.execute("INSERT OR IGNORE INTO session_moves (session_id, move_id) VALUES (?, ?)", (session_id, move_id))
         c.execute(
             "UPDATE moves SET "
             "last_practiced = CASE WHEN last_practiced IS NULL OR last_practiced < ? THEN ? ELSE last_practiced END, "
             "practice_count = practice_count + 1 "
-            "WHERE id = ?",
-            (session_date, session_date, move_id),
+            "WHERE id = ? AND user_id = ?",
+            (session_date, session_date, move_id, user_id),
         )
 
-    for trick_id in data.get("trick_ids", []):
+    for trick_id in trick_ids:
         c.execute("INSERT OR IGNORE INTO session_tricks (session_id, trick_id) VALUES (?, ?)", (session_id, trick_id))
         c.execute(
             "UPDATE tricks SET "
             "last_practiced = CASE WHEN last_practiced IS NULL OR last_practiced < ? THEN ? ELSE last_practiced END, "
             "practice_count = practice_count + 1 "
-            "WHERE id = ?",
-            (session_date, session_date, trick_id),
+            "WHERE id = ? AND user_id = ?",
+            (session_date, session_date, trick_id, user_id),
         )
 
     conn.commit()
@@ -278,7 +498,7 @@ def create_session(data):
     return session_id
 
 
-def update_session(session_id, data):
+def update_session(user_id, session_id, data):
     """Edit a session's date/duration/title/focus/notes/rating in place.
 
     Linked moves/tricks are not editable here (delete + re-create the session
@@ -288,8 +508,8 @@ def update_session(session_id, data):
     conn = get_connection()
     c = conn.cursor()
     existing = c.execute(
-        "SELECT date FROM sessions WHERE id = ? AND deleted_at IS NULL",
-        (session_id,),
+        "SELECT date FROM sessions WHERE id = ? AND deleted_at IS NULL AND user_id = ?",
+        (session_id, user_id),
     ).fetchone()
     if not existing:
         conn.close()
@@ -348,14 +568,14 @@ def _refresh_trick_last_practiced(c, trick_id):
     c.execute("UPDATE tricks SET last_practiced = ? WHERE id = ?", (latest["d"], trick_id))
 
 
-def delete_session(session_id):
+def delete_session(user_id, session_id):
     """Soft-delete: marks the session as deleted, keeps history. Reverses
     practice_count and recomputes last_practiced for linked items."""
     conn = get_connection()
 
     sess = conn.execute(
-        "SELECT date FROM sessions WHERE id = ? AND deleted_at IS NULL",
-        (session_id,),
+        "SELECT date FROM sessions WHERE id = ? AND deleted_at IS NULL AND user_id = ?",
+        (session_id, user_id),
     ).fetchone()
     if not sess:
         conn.close()
@@ -395,13 +615,13 @@ def delete_session(session_id):
     conn.close()
 
 
-def restore_session(session_id):
+def restore_session(user_id, session_id):
     """Undo a soft-delete and bring practice_count / last_practiced back."""
     conn = get_connection()
     c = conn.cursor()
     sess = c.execute(
-        "SELECT date FROM sessions WHERE id = ? AND deleted_at IS NOT NULL",
-        (session_id,),
+        "SELECT date FROM sessions WHERE id = ? AND deleted_at IS NOT NULL AND user_id = ?",
+        (session_id, user_id),
     ).fetchone()
     if not sess:
         conn.close()
@@ -439,10 +659,11 @@ def restore_session(session_id):
 
 # ---- MOVES ----
 
-def get_moves():
+def get_moves(user_id):
     conn = get_connection()
     rows = conn.execute(
-        "SELECT * FROM moves WHERE deleted_at IS NULL ORDER BY name ASC"
+        "SELECT * FROM moves WHERE deleted_at IS NULL AND user_id = ? ORDER BY name ASC",
+        (user_id,),
     ).fetchall()
     conn.close()
     return rows_to_list(rows)
@@ -453,71 +674,76 @@ def _normalise_difficulty(value):
     v = (value or "").strip().lower()
     return v if v in VALID_DIFFICULTIES else ""
 
-def upsert_move(data):
+def upsert_move(user_id, data):
+    """Returns the move id, or None if updating a move this user doesn't own."""
     conn = get_connection()
     now = date.today().isoformat()
     difficulty = _normalise_difficulty(data.get("difficulty", ""))
     if data.get("id"):
-        conn.execute(
-            "UPDATE moves SET name=?, category=?, level=?, source=?, notes=?, rating=?, difficulty=?, updated_at=? WHERE id=?",
+        cur = conn.execute(
+            "UPDATE moves SET name=?, category=?, level=?, source=?, notes=?, rating=?, difficulty=?, updated_at=? "
+            "WHERE id=? AND user_id=?",
             (data["name"], data.get("category","Other"), data.get("level","beginner"),
              data.get("source",""), data.get("notes",""), data.get("rating",0),
-             difficulty, now, data["id"]),
+             difficulty, now, data["id"], user_id),
         )
+        if cur.rowcount == 0:
+            conn.close()
+            return None
         move_id = data["id"]
     else:
         c = conn.cursor()
         c.execute(
-            "INSERT INTO moves (name, category, level, source, notes, rating, difficulty, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO moves (name, category, level, source, notes, rating, difficulty, created_at, updated_at, user_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (data["name"], data.get("category","Other"), data.get("level","beginner"),
              data.get("source",""), data.get("notes",""), data.get("rating",0),
-             difficulty, now, now),
+             difficulty, now, now, user_id),
         )
         move_id = c.lastrowid
     conn.commit()
     conn.close()
     return move_id
 
-def delete_move(move_id):
+def delete_move(user_id, move_id):
     """Soft-delete the move (keeps existing session links intact)."""
     conn = get_connection()
     today = date.today().isoformat()
     conn.execute(
-        "UPDATE moves SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL",
-        (today, move_id),
+        "UPDATE moves SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL AND user_id = ?",
+        (today, move_id, user_id),
     )
     conn.commit()
     conn.close()
 
-def restore_move(move_id):
+def restore_move(user_id, move_id):
     conn = get_connection()
     cur = conn.execute(
-        "UPDATE moves SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL",
-        (move_id,),
+        "UPDATE moves SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL AND user_id = ?",
+        (move_id, user_id),
     )
     n = cur.rowcount
     conn.commit()
     conn.close()
     return n > 0
 
-def purge_move(move_id):
+def purge_move(user_id, move_id):
     """Permanently remove a soft-deleted move and its session links."""
     conn = get_connection()
     cur = conn.execute(
-        "DELETE FROM moves WHERE id = ? AND deleted_at IS NOT NULL",
-        (move_id,),
+        "DELETE FROM moves WHERE id = ? AND deleted_at IS NOT NULL AND user_id = ?",
+        (move_id, user_id),
     )
     n = cur.rowcount
     conn.commit()
     conn.close()
     return n > 0
 
-def set_move_dashboard_include(move_id, include):
+def set_move_dashboard_include(user_id, move_id, include):
     conn = get_connection()
     conn.execute(
-        "UPDATE moves SET dashboard_include = ? WHERE id = ? AND deleted_at IS NULL",
-        (1 if include else 0, move_id),
+        "UPDATE moves SET dashboard_include = ? WHERE id = ? AND deleted_at IS NULL AND user_id = ?",
+        (1 if include else 0, move_id, user_id),
     )
     conn.commit()
     conn.close()
@@ -525,10 +751,11 @@ def set_move_dashboard_include(move_id, include):
 
 # ---- TRICKS ----
 
-def get_tricks():
+def get_tricks(user_id):
     conn = get_connection()
     rows = conn.execute(
-        "SELECT * FROM tricks WHERE deleted_at IS NULL ORDER BY name ASC"
+        "SELECT * FROM tricks WHERE deleted_at IS NULL AND user_id = ? ORDER BY name ASC",
+        (user_id,),
     ).fetchall()
     conn.close()
     return rows_to_list(rows)
@@ -539,34 +766,39 @@ def _normalise_method(value):
     v = (value or "").strip().lower().replace("-", "_").replace(" ", "_")
     return v if v in VALID_METHODS else ""
 
-def upsert_trick(data):
+def upsert_trick(user_id, data):
+    """Returns the trick id, or None if updating a trick this user doesn't own."""
     conn = get_connection()
     now = date.today().isoformat()
     method = _normalise_method(data.get("method", ""))
     difficulty = _normalise_difficulty(data.get("difficulty", ""))
     if data.get("id"):
-        conn.execute(
-            "UPDATE tricks SET name=?, type=?, status=?, moves_used=?, source=?, notes=?, link=?, rating=?, method=?, difficulty=?, updated_at=? WHERE id=?",
+        cur = conn.execute(
+            "UPDATE tricks SET name=?, type=?, status=?, moves_used=?, source=?, notes=?, link=?, rating=?, method=?, difficulty=?, updated_at=? "
+            "WHERE id=? AND user_id=?",
             (data["name"], data.get("type","Trick"), data.get("status","learning"),
              data.get("moves_used",""), data.get("source",""), data.get("notes",""),
-             data.get("link",""), data.get("rating",0), method, difficulty, now, data["id"]),
+             data.get("link",""), data.get("rating",0), method, difficulty, now, data["id"], user_id),
         )
+        if cur.rowcount == 0:
+            conn.close()
+            return None
         trick_id = data["id"]
     else:
         c = conn.cursor()
         c.execute(
-            "INSERT INTO tricks (name, type, status, moves_used, source, notes, link, rating, method, difficulty, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO tricks (name, type, status, moves_used, source, notes, link, rating, method, difficulty, created_at, updated_at, user_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (data["name"], data.get("type","Trick"), data.get("status","learning"),
              data.get("moves_used",""), data.get("source",""), data.get("notes",""),
-             data.get("link",""), data.get("rating",0), method, difficulty, now, now),
+             data.get("link",""), data.get("rating",0), method, difficulty, now, now, user_id),
         )
         trick_id = c.lastrowid
     conn.commit()
     conn.close()
     return trick_id
 
-def mark_trick_practiced(trick_id):
+def mark_trick_practiced(user_id, trick_id):
     """Quick-log a practice for this trick by inserting a synthetic session
     (title 'Quick practice', duration 0). Idempotent within a single day —
     clicking the button twice on the same date does nothing the second time.
@@ -579,8 +811,8 @@ def mark_trick_practiced(trick_id):
     c = conn.cursor()
 
     trick = c.execute(
-        "SELECT id FROM tricks WHERE id = ? AND deleted_at IS NULL",
-        (trick_id,),
+        "SELECT id FROM tricks WHERE id = ? AND deleted_at IS NULL AND user_id = ?",
+        (trick_id, user_id),
     ).fetchone()
     if not trick:
         conn.close()
@@ -589,17 +821,17 @@ def mark_trick_practiced(trick_id):
     existing = c.execute(
         "SELECT s.id FROM sessions s "
         "JOIN session_tricks st ON st.session_id = s.id "
-        "WHERE st.trick_id = ? AND s.date = ? AND s.title = 'Quick practice' AND s.deleted_at IS NULL",
-        (trick_id, today),
+        "WHERE st.trick_id = ? AND s.date = ? AND s.title = 'Quick practice' AND s.deleted_at IS NULL AND s.user_id = ?",
+        (trick_id, today, user_id),
     ).fetchone()
     if existing:
         conn.close()
         return None
 
     c.execute(
-        "INSERT INTO sessions (date, duration_mins, title, focus, notes, rating, created_at) "
-        "VALUES (?, 0, 'Quick practice', '', 'Logged via ✓ Practiced Today', 0, ?)",
-        (today, today),
+        "INSERT INTO sessions (date, duration_mins, title, focus, notes, rating, created_at, user_id) "
+        "VALUES (?, 0, 'Quick practice', '', 'Logged via ✓ Practiced Today', 0, ?, ?)",
+        (today, today, user_id),
     )
     session_id = c.lastrowid
     c.execute(
@@ -611,52 +843,52 @@ def mark_trick_practiced(trick_id):
         "last_practiced = CASE WHEN last_practiced IS NULL OR last_practiced < ? THEN ? ELSE last_practiced END, "
         "practice_count = practice_count + 1, "
         "updated_at = ? "
-        "WHERE id = ?",
-        (today, today, today, trick_id),
+        "WHERE id = ? AND user_id = ?",
+        (today, today, today, trick_id, user_id),
     )
     conn.commit()
     conn.close()
     return session_id
 
-def delete_trick(trick_id):
+def delete_trick(user_id, trick_id):
     """Soft-delete the trick (keeps existing session links intact)."""
     conn = get_connection()
     today = date.today().isoformat()
     conn.execute(
-        "UPDATE tricks SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL",
-        (today, trick_id),
+        "UPDATE tricks SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL AND user_id = ?",
+        (today, trick_id, user_id),
     )
     conn.commit()
     conn.close()
 
-def restore_trick(trick_id):
+def restore_trick(user_id, trick_id):
     conn = get_connection()
     cur = conn.execute(
-        "UPDATE tricks SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL",
-        (trick_id,),
+        "UPDATE tricks SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL AND user_id = ?",
+        (trick_id, user_id),
     )
     n = cur.rowcount
     conn.commit()
     conn.close()
     return n > 0
 
-def purge_trick(trick_id):
+def purge_trick(user_id, trick_id):
     """Permanently remove a soft-deleted trick and its session links."""
     conn = get_connection()
     cur = conn.execute(
-        "DELETE FROM tricks WHERE id = ? AND deleted_at IS NOT NULL",
-        (trick_id,),
+        "DELETE FROM tricks WHERE id = ? AND deleted_at IS NOT NULL AND user_id = ?",
+        (trick_id, user_id),
     )
     n = cur.rowcount
     conn.commit()
     conn.close()
     return n > 0
 
-def set_trick_dashboard_include(trick_id, include):
+def set_trick_dashboard_include(user_id, trick_id, include):
     conn = get_connection()
     conn.execute(
-        "UPDATE tricks SET dashboard_include = ? WHERE id = ? AND deleted_at IS NULL",
-        (1 if include else 0, trick_id),
+        "UPDATE tricks SET dashboard_include = ? WHERE id = ? AND deleted_at IS NULL AND user_id = ?",
+        (1 if include else 0, trick_id, user_id),
     )
     conn.commit()
     conn.close()
@@ -664,20 +896,23 @@ def set_trick_dashboard_include(trick_id, include):
 
 # ---- TRASH / RESTORE ----
 
-def get_deleted_items():
+def get_deleted_items(user_id):
     """Everything currently soft-deleted, grouped by type."""
     conn = get_connection()
     sessions = rows_to_list(conn.execute(
         "SELECT id, date, title, deleted_at FROM sessions "
-        "WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT 50"
+        "WHERE deleted_at IS NOT NULL AND user_id = ? ORDER BY deleted_at DESC LIMIT 50",
+        (user_id,),
     ).fetchall())
     moves = rows_to_list(conn.execute(
         "SELECT id, name, category, deleted_at FROM moves "
-        "WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT 50"
+        "WHERE deleted_at IS NOT NULL AND user_id = ? ORDER BY deleted_at DESC LIMIT 50",
+        (user_id,),
     ).fetchall())
     tricks = rows_to_list(conn.execute(
         "SELECT id, name, type, deleted_at FROM tricks "
-        "WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT 50"
+        "WHERE deleted_at IS NOT NULL AND user_id = ? ORDER BY deleted_at DESC LIMIT 50",
+        (user_id,),
     ).fetchall())
     conn.close()
     return {"sessions": sessions, "moves": moves, "tricks": tricks}
@@ -685,11 +920,11 @@ def get_deleted_items():
 
 # ---- HISTORY (per-item) ----
 
-def get_move_history(move_id):
+def get_move_history(user_id, move_id):
     conn = get_connection()
     move = conn.execute(
-        "SELECT * FROM moves WHERE id = ? AND deleted_at IS NULL",
-        (move_id,),
+        "SELECT * FROM moves WHERE id = ? AND deleted_at IS NULL AND user_id = ?",
+        (move_id, user_id),
     ).fetchone()
     if not move:
         conn.close()
@@ -697,19 +932,19 @@ def get_move_history(move_id):
     sessions = rows_to_list(conn.execute(
         "SELECT s.id, s.date, s.title, s.duration_mins, s.rating "
         "FROM sessions s JOIN session_moves sm ON sm.session_id = s.id "
-        "WHERE sm.move_id = ? AND s.deleted_at IS NULL "
+        "WHERE sm.move_id = ? AND s.deleted_at IS NULL AND s.user_id = ? "
         "ORDER BY s.date DESC, s.id DESC",
-        (move_id,),
+        (move_id, user_id),
     ).fetchall())
     conn.close()
     return {"item": dict(move), "sessions": sessions}
 
 
-def get_trick_history(trick_id):
+def get_trick_history(user_id, trick_id):
     conn = get_connection()
     trick = conn.execute(
-        "SELECT * FROM tricks WHERE id = ? AND deleted_at IS NULL",
-        (trick_id,),
+        "SELECT * FROM tricks WHERE id = ? AND deleted_at IS NULL AND user_id = ?",
+        (trick_id, user_id),
     ).fetchone()
     if not trick:
         conn.close()
@@ -717,9 +952,9 @@ def get_trick_history(trick_id):
     sessions = rows_to_list(conn.execute(
         "SELECT s.id, s.date, s.title, s.duration_mins, s.rating "
         "FROM sessions s JOIN session_tricks st ON st.session_id = s.id "
-        "WHERE st.trick_id = ? AND s.deleted_at IS NULL "
+        "WHERE st.trick_id = ? AND s.deleted_at IS NULL AND s.user_id = ? "
         "ORDER BY s.date DESC, s.id DESC",
-        (trick_id,),
+        (trick_id, user_id),
     ).fetchall())
     conn.close()
     return {"item": dict(trick), "sessions": sessions}
@@ -727,19 +962,27 @@ def get_trick_history(trick_id):
 
 # ---- EXPORT ----
 
-def export_all():
-    """Full database snapshot suitable for JSON serialisation. Includes
+def export_all(user_id):
+    """This user's full snapshot suitable for JSON serialisation. Includes
     soft-deleted rows so users have a complete backup."""
     conn = get_connection()
     payload = {
         "schema_version": 2,
         "exported_at": date.today().isoformat(),
-        "sessions":  rows_to_list(conn.execute("SELECT * FROM sessions").fetchall()),
-        "moves":     rows_to_list(conn.execute("SELECT * FROM moves").fetchall()),
-        "tricks":    rows_to_list(conn.execute("SELECT * FROM tricks").fetchall()),
-        "session_moves":  rows_to_list(conn.execute("SELECT * FROM session_moves").fetchall()),
-        "session_tricks": rows_to_list(conn.execute("SELECT * FROM session_tricks").fetchall()),
-        "settings":  rows_to_list(conn.execute("SELECT * FROM settings").fetchall()),
+        "sessions":  rows_to_list(conn.execute(
+            "SELECT * FROM sessions WHERE user_id = ?", (user_id,)).fetchall()),
+        "moves":     rows_to_list(conn.execute(
+            "SELECT * FROM moves WHERE user_id = ?", (user_id,)).fetchall()),
+        "tricks":    rows_to_list(conn.execute(
+            "SELECT * FROM tricks WHERE user_id = ?", (user_id,)).fetchall()),
+        "session_moves":  rows_to_list(conn.execute(
+            "SELECT sm.* FROM session_moves sm JOIN sessions s ON s.id = sm.session_id "
+            "WHERE s.user_id = ?", (user_id,)).fetchall()),
+        "session_tricks": rows_to_list(conn.execute(
+            "SELECT st.* FROM session_tricks st JOIN sessions s ON s.id = st.session_id "
+            "WHERE s.user_id = ?", (user_id,)).fetchall()),
+        "settings":  rows_to_list(conn.execute(
+            "SELECT key, value FROM settings WHERE user_id = ?", (user_id,)).fetchall()),
     }
     conn.close()
     return payload
@@ -747,10 +990,12 @@ def export_all():
 
 # ---- DASHBOARD ----
 
-def get_dashboard_data():
+def get_dashboard_data(user_id):
     conn = get_connection()
 
-    settings = {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM settings").fetchall()}
+    settings = {r["key"]: r["value"] for r in conn.execute(
+        "SELECT key, value FROM settings WHERE user_id = ?", (user_id,)
+    ).fetchall()}
     try:
         brush_up_days = int(settings.get("brush_up_days", 14))
         if brush_up_days < 1:
@@ -759,26 +1004,48 @@ def get_dashboard_data():
         brush_up_days = 14
     cutoff = (date.today() - timedelta(days=brush_up_days)).isoformat()
 
-    total_sessions = conn.execute("SELECT COUNT(*) as c FROM sessions WHERE deleted_at IS NULL").fetchone()["c"]
-    total_mins = conn.execute("SELECT COALESCE(SUM(duration_mins),0) as s FROM sessions WHERE deleted_at IS NULL").fetchone()["s"]
-    total_moves = conn.execute("SELECT COUNT(*) as c FROM moves WHERE deleted_at IS NULL").fetchone()["c"]
-    total_tricks = conn.execute("SELECT COUNT(*) as c FROM tricks WHERE deleted_at IS NULL").fetchone()["c"]
-    perf_moves = conn.execute("SELECT COUNT(*) as c FROM moves WHERE level='performance' AND deleted_at IS NULL").fetchone()["c"]
-    perf_tricks = conn.execute("SELECT COUNT(*) as c FROM tricks WHERE status='performance' AND deleted_at IS NULL").fetchone()["c"]
+    total_sessions = conn.execute(
+        "SELECT COUNT(*) as c FROM sessions WHERE deleted_at IS NULL AND user_id = ?",
+        (user_id,),
+    ).fetchone()["c"]
+    total_mins = conn.execute(
+        "SELECT COALESCE(SUM(duration_mins),0) as s FROM sessions WHERE deleted_at IS NULL AND user_id = ?",
+        (user_id,),
+    ).fetchone()["s"]
+    total_moves = conn.execute(
+        "SELECT COUNT(*) as c FROM moves WHERE deleted_at IS NULL AND user_id = ?",
+        (user_id,),
+    ).fetchone()["c"]
+    total_tricks = conn.execute(
+        "SELECT COUNT(*) as c FROM tricks WHERE deleted_at IS NULL AND user_id = ?",
+        (user_id,),
+    ).fetchone()["c"]
+    perf_moves = conn.execute(
+        "SELECT COUNT(*) as c FROM moves WHERE level='performance' AND deleted_at IS NULL AND user_id = ?",
+        (user_id,),
+    ).fetchone()["c"]
+    perf_tricks = conn.execute(
+        "SELECT COUNT(*) as c FROM tricks WHERE status='performance' AND deleted_at IS NULL AND user_id = ?",
+        (user_id,),
+    ).fetchone()["c"]
 
     last_session = conn.execute(
-        "SELECT date FROM sessions WHERE deleted_at IS NULL ORDER BY date DESC, id DESC LIMIT 1"
+        "SELECT date FROM sessions WHERE deleted_at IS NULL AND user_id = ? ORDER BY date DESC, id DESC LIMIT 1",
+        (user_id,),
     ).fetchone()
 
     recent_sessions = rows_to_list(
-        conn.execute("SELECT * FROM sessions WHERE deleted_at IS NULL ORDER BY date DESC, id DESC LIMIT 3").fetchall()
+        conn.execute(
+            "SELECT * FROM sessions WHERE deleted_at IS NULL AND user_id = ? ORDER BY date DESC, id DESC LIMIT 3",
+            (user_id,),
+        ).fetchall()
     )
 
     needs_brushup = rows_to_list(
         conn.execute(
-            "SELECT * FROM tricks WHERE deleted_at IS NULL AND (last_practiced IS NULL OR last_practiced <= ?) "
+            "SELECT * FROM tricks WHERE deleted_at IS NULL AND user_id = ? AND (last_practiced IS NULL OR last_practiced <= ?) "
             "ORDER BY last_practiced ASC NULLS FIRST LIMIT 5",
-            (cutoff,),
+            (user_id, cutoff),
         ).fetchall()
     )
 
@@ -786,17 +1053,19 @@ def get_dashboard_data():
     # scrollable Tricks in Progress card.
     tricks_in_progress = rows_to_list(
         conn.execute(
-            "SELECT * FROM tricks WHERE deleted_at IS NULL AND status IN ('learning','drilling') "
+            "SELECT * FROM tricks WHERE deleted_at IS NULL AND user_id = ? AND status IN ('learning','drilling') "
             "AND (dashboard_include IS NULL OR dashboard_include = 1) "
-            "ORDER BY last_practiced ASC NULLS FIRST, updated_at DESC LIMIT 50"
+            "ORDER BY last_practiced ASC NULLS FIRST, updated_at DESC LIMIT 50",
+            (user_id,),
         ).fetchall()
     )
 
     moves_needing_work = rows_to_list(
         conn.execute(
-            "SELECT * FROM moves WHERE deleted_at IS NULL AND level IN ('beginner','developing') "
+            "SELECT * FROM moves WHERE deleted_at IS NULL AND user_id = ? AND level IN ('beginner','developing') "
             "AND (dashboard_include IS NULL OR dashboard_include = 1) "
-            "ORDER BY last_practiced ASC NULLS FIRST, updated_at DESC LIMIT 50"
+            "ORDER BY last_practiced ASC NULLS FIRST, updated_at DESC LIMIT 50",
+            (user_id,),
         ).fetchall()
     )
 
@@ -807,8 +1076,8 @@ def get_dashboard_data():
         r["date"]: {"count": r["c"], "minutes": r["m"] or 0}
         for r in conn.execute(
             "SELECT date, COUNT(*) AS c, COALESCE(SUM(duration_mins), 0) AS m "
-            "FROM sessions WHERE date >= ? AND deleted_at IS NULL GROUP BY date",
-            (start,),
+            "FROM sessions WHERE date >= ? AND deleted_at IS NULL AND user_id = ? GROUP BY date",
+            (start, user_id),
         ).fetchall()
     }
     tricks_agg = {
@@ -816,8 +1085,8 @@ def get_dashboard_data():
         for r in conn.execute(
             "SELECT s.date, COUNT(DISTINCT st.trick_id) AS tc "
             "FROM sessions s JOIN session_tricks st ON st.session_id = s.id "
-            "WHERE s.date >= ? AND s.deleted_at IS NULL GROUP BY s.date",
-            (start,),
+            "WHERE s.date >= ? AND s.deleted_at IS NULL AND s.user_id = ? GROUP BY s.date",
+            (start, user_id),
         ).fetchall()
     }
     moves_agg = {
@@ -825,8 +1094,8 @@ def get_dashboard_data():
         for r in conn.execute(
             "SELECT s.date, COUNT(DISTINCT sm.move_id) AS mc "
             "FROM sessions s JOIN session_moves sm ON sm.session_id = s.id "
-            "WHERE s.date >= ? AND s.deleted_at IS NULL GROUP BY s.date",
-            (start,),
+            "WHERE s.date >= ? AND s.deleted_at IS NULL AND s.user_id = ? GROUP BY s.date",
+            (start, user_id),
         ).fetchall()
     }
     thirty_days = []

@@ -126,38 +126,71 @@ TRICKS = [
 ]
 
 
-def run_seed():
-    """Run the starter library seed exactly once per database.
+def _resolve_seed_user(c):
+    """Pick the user seed operations act on, from --user <username>.
+
+    With no --user: if the database has accounts, abort with a list (seeding
+    the wrong account would be invisible to its owner). If it has none
+    (pre-account legacy database), rows are inserted with user_id NULL and
+    later claimed by the first account created.
+    """
+    import sys
+    usernames = [r[0] for r in c.execute("SELECT username FROM users ORDER BY id").fetchall()]
+    argv = sys.argv
+    if "--user" in argv:
+        try:
+            name = argv[argv.index("--user") + 1]
+        except IndexError:
+            sys.exit("--user needs a username argument")
+        row = c.execute(
+            "SELECT id FROM users WHERE username = ? COLLATE NOCASE", (name,)
+        ).fetchone()
+        if not row:
+            sys.exit(f"No user named '{name}'. Users: {', '.join(usernames) or '(none)'}")
+        return row[0]
+    if usernames:
+        sys.exit(
+            "This database has accounts ("
+            + ", ".join(usernames)
+            + "). Pass --user <username> to pick one."
+        )
+    return None
+
+
+def run_seed(user_id):
+    """Run the starter library seed exactly once per user.
 
     The seed runs only when ALL of the following are true:
-      - settings.initial_seed_done is not '1'
-      - the moves table is empty
-      - the tricks table is empty
+      - settings initial_seed_done is not '1' for this user
+      - this user has no moves
+      - this user has no tricks
 
-    Once it runs we set settings.initial_seed_done = '1' so subsequent
-    container starts never re-add deleted rows. (The moves/tricks tables
-    have no UNIQUE name constraint, so INSERT OR IGNORE alone is not safe
-    against re-adding things the user has deleted.)
+    Once it runs we set the initial_seed_done flag for this user so
+    subsequent runs never re-add rows the user has deleted. (The moves/tricks
+    tables have no UNIQUE name constraint, so INSERT OR IGNORE alone is not
+    safe against re-adding things the user has deleted.)
     """
     today = date.today().isoformat()
     conn = sqlite3.connect(get_db_path())
     c = conn.cursor()
 
-    # Has the seed already run on this database?
+    # Has the seed already run for this user?
     flag = c.execute(
-        "SELECT value FROM settings WHERE key = 'initial_seed_done'"
+        "SELECT value FROM settings WHERE key = 'initial_seed_done' AND user_id IS ?",
+        (user_id,),
     ).fetchone()
     if flag and flag[0] == "1":
         conn.close()
-        print("Seed — already run on this database, skipping.")
+        print("Seed — already run for this user, skipping.")
         return
 
-    # Belt-and-braces: if the user has any data, treat the DB as theirs.
-    moves_count  = c.execute("SELECT COUNT(*) FROM moves").fetchone()[0]
-    tricks_count = c.execute("SELECT COUNT(*) FROM tricks").fetchone()[0]
+    # Belt-and-braces: if this user has any data, treat the account as theirs.
+    moves_count  = c.execute("SELECT COUNT(*) FROM moves WHERE user_id IS ?", (user_id,)).fetchone()[0]
+    tricks_count = c.execute("SELECT COUNT(*) FROM tricks WHERE user_id IS ?", (user_id,)).fetchone()[0]
     if moves_count or tricks_count:
         c.execute(
-            "INSERT OR REPLACE INTO settings (key, value) VALUES ('initial_seed_done', '1')"
+            "INSERT OR REPLACE INTO settings (user_id, key, value) VALUES (?, 'initial_seed_done', '1')",
+            (user_id,),
         )
         conn.commit()
         conn.close()
@@ -169,22 +202,23 @@ def run_seed():
 
     for name, category, level in MOVES:
         c.execute(
-            "INSERT INTO moves (name, category, level, source, notes, rating, created_at, updated_at) "
-            "VALUES (?, ?, ?, '', '', 0, ?, ?)",
-            (name, category, level, today, today)
+            "INSERT INTO moves (name, category, level, source, notes, rating, created_at, updated_at, user_id) "
+            "VALUES (?, ?, ?, '', '', 0, ?, ?, ?)",
+            (name, category, level, today, today, user_id)
         )
         moves_added += 1
 
     for name, type_, status in TRICKS:
         c.execute(
-            "INSERT INTO tricks (name, type, status, moves_used, source, notes, link, rating, created_at, updated_at) "
-            "VALUES (?, ?, ?, '', '', '', '', 0, ?, ?)",
-            (name, type_, status, today, today)
+            "INSERT INTO tricks (name, type, status, moves_used, source, notes, link, rating, created_at, updated_at, user_id) "
+            "VALUES (?, ?, ?, '', '', '', '', 0, ?, ?, ?)",
+            (name, type_, status, today, today, user_id)
         )
         tricks_added += 1
 
     c.execute(
-        "INSERT OR REPLACE INTO settings (key, value) VALUES ('initial_seed_done', '1')"
+        "INSERT OR REPLACE INTO settings (user_id, key, value) VALUES (?, 'initial_seed_done', '1')",
+        (user_id,),
     )
     conn.commit()
     conn.close()
@@ -192,11 +226,11 @@ def run_seed():
     print(f"Seed — {moves_added} moves and {tricks_added} tricks added (first run).")
 
 
-def dedupe_seed_duplicates():
+def dedupe_seed_duplicates(user_id):
     """One-shot cleanup for databases that were affected by the pre-fix seed
     behaviour. Safe to run by hand:
 
-        docker compose exec card-tricks python3 seed.py --dedupe
+        docker compose exec card-tricks python3 seed.py --dedupe --user dad
 
     For each starter name with multiple rows, keeps the row that looks most
     like the user's (highest practice_count, then longest notes, then
@@ -210,9 +244,9 @@ def dedupe_seed_duplicates():
         for name in names:
             rows = c.execute(
                 f"SELECT id, practice_count, COALESCE(notes,''), updated_at "
-                f"FROM {table} WHERE name = ? ORDER BY practice_count DESC, "
+                f"FROM {table} WHERE name = ? AND user_id IS ? ORDER BY practice_count DESC, "
                 f"length(COALESCE(notes,'')) DESC, id ASC",
-                (name,),
+                (name, user_id),
             ).fetchall()
             if len(rows) <= 1:
                 continue
@@ -232,7 +266,8 @@ def dedupe_seed_duplicates():
 
     # Make sure the seed-done flag is set so future starts never re-seed.
     c.execute(
-        "INSERT OR REPLACE INTO settings (key, value) VALUES ('initial_seed_done', '1')"
+        "INSERT OR REPLACE INTO settings (user_id, key, value) VALUES (?, 'initial_seed_done', '1')",
+        (user_id,),
     )
 
     conn.commit()
@@ -240,7 +275,7 @@ def dedupe_seed_duplicates():
     print(f"Dedupe complete: removed {moves_removed} duplicate move(s) and {tricks_removed} duplicate trick(s).")
 
 
-def seed_starter_notes():
+def seed_starter_notes(user_id):
     """Populate step-by-step notes for the canonical tricks defined in
     seed_notes.STARTER_NOTES.
 
@@ -258,11 +293,11 @@ def seed_starter_notes():
     skipped_missing = 0
 
     for name, notes in STARTER_NOTES.items():
-        # Match by exact name on active tricks only.
+        # Match by exact name on this user's active tricks only.
         rows = c.execute(
             "SELECT id, COALESCE(notes,'') AS notes FROM tricks "
-            "WHERE name = ? AND deleted_at IS NULL",
-            (name,),
+            "WHERE name = ? AND deleted_at IS NULL AND user_id IS ?",
+            (name, user_id),
         ).fetchall()
 
         if not rows:
@@ -288,7 +323,7 @@ def seed_starter_notes():
         print(f"Skipped {skipped_missing} starter trick(s) not present in your library.")
 
 
-def remove_untouched_seeds():
+def remove_untouched_seeds(user_id):
     """Remove any starter-library row the user has never customised.
 
     A row is considered "untouched" if every field still matches the seed
@@ -310,6 +345,7 @@ def remove_untouched_seeds():
 
     moves_cur = c.execute(
         f"DELETE FROM moves WHERE deleted_at IS NULL "
+        f"AND user_id IS ? "
         f"AND name IN ({move_placeholders}) "
         f"AND COALESCE(practice_count, 0) = 0 "
         f"AND last_practiced IS NULL "
@@ -317,12 +353,13 @@ def remove_untouched_seeds():
         f"AND COALESCE(source, '') = '' "
         f"AND COALESCE(rating, 0) = 0 "
         f"AND COALESCE(level, 'beginner') = 'beginner'",
-        seed_move_names,
+        (user_id, *seed_move_names),
     )
     moves_removed = moves_cur.rowcount
 
     tricks_cur = c.execute(
         f"DELETE FROM tricks WHERE deleted_at IS NULL "
+        f"AND user_id IS ? "
         f"AND name IN ({trick_placeholders}) "
         f"AND COALESCE(practice_count, 0) = 0 "
         f"AND last_practiced IS NULL "
@@ -332,7 +369,7 @@ def remove_untouched_seeds():
         f"AND COALESCE(moves_used, '') = '' "
         f"AND COALESCE(rating, 0) = 0 "
         f"AND COALESCE(status, 'learning') = 'learning'",
-        seed_trick_names,
+        (user_id, *seed_trick_names),
     )
     tricks_removed = tricks_cur.rowcount
 
@@ -340,7 +377,8 @@ def remove_untouched_seeds():
     # no longer calls run_seed at all, but if anyone runs `python3 seed.py`
     # by hand, the flag stops it).
     c.execute(
-        "INSERT OR REPLACE INTO settings (key, value) VALUES ('initial_seed_done', '1')"
+        "INSERT OR REPLACE INTO settings (user_id, key, value) VALUES (?, 'initial_seed_done', '1')",
+        (user_id,),
     )
 
     conn.commit()
@@ -353,17 +391,22 @@ if __name__ == "__main__":
     import sys
     from database import init_db
     init_db()
+    conn = sqlite3.connect(get_db_path())
+    uid = _resolve_seed_user(conn.cursor())
+    conn.close()
     if "--dedupe" in sys.argv:
-        dedupe_seed_duplicates()
+        dedupe_seed_duplicates(uid)
     elif "--remove-untouched-seeds" in sys.argv:
-        remove_untouched_seeds()
+        remove_untouched_seeds(uid)
     elif "--seed-notes" in sys.argv:
-        seed_starter_notes()
+        seed_starter_notes(uid)
     elif "--seed" in sys.argv:
-        run_seed()
+        run_seed(uid)
     else:
         print("Usage:")
-        print("  python3 seed.py --seed                     Add the starter library (only on first run)")
-        print("  python3 seed.py --seed-notes               Fill canonical step-by-step notes on tricks with empty notes")
-        print("  python3 seed.py --dedupe                   Collapse duplicate seeded rows")
-        print("  python3 seed.py --remove-untouched-seeds   Remove starter rows you've never touched")
+        print("  python3 seed.py --seed [--user NAME]                    Add the starter library (only on first run)")
+        print("  python3 seed.py --seed-notes [--user NAME]            Fill canonical step-by-step notes on tricks with empty notes")
+        print("  python3 seed.py --dedupe [--user NAME]                Collapse duplicate seeded rows")
+        print("  python3 seed.py --remove-untouched-seeds [--user NAME] Remove starter rows you've never touched")
+        print("")
+        print("--user is required when the database has accounts, and optional (legacy) when it has none.")

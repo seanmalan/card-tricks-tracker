@@ -1,7 +1,14 @@
+import os
 import platform
 import sys
 import threading
 import time
+
+# Desktop mode: auto-login as the local OS user so the single-user desktop app
+# keeps working without a login screen. The Flask server binds to 127.0.0.1
+# only, so this is never exposed to the network. The server deployment
+# (server.py in Docker) does NOT set this — it requires real logins.
+os.environ.setdefault("CARD_TRACKER_AUTO_LOGIN", os.environ.get("USER") or "sean")
 
 from app import create_app
 

@@ -1158,3 +1158,68 @@
     color: #d4b85f;
     font-weight: 500;
   }
+
+  /* ---- LOGIN OVERLAY ---- */
+  .login-overlay {
+    position: fixed;
+    inset: 0;
+    background: var(--bg);
+    z-index: 2000;
+    display: none;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .login-overlay.open { display: flex; }
+
+  .login-box {
+    width: 320px;
+    padding: 36px 32px;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    text-align: center;
+  }
+
+  .login-logo {
+    font-family: var(--font-mono);
+    font-size: 20px;
+    letter-spacing: 0.08em;
+    color: var(--text);
+    margin-bottom: 6px;
+  }
+
+  .login-logo span { color: var(--accent); }
+
+  .login-sub {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text2);
+    margin-bottom: 28px;
+  }
+
+  .login-form { display: flex; flex-direction: column; gap: 10px; }
+
+  .login-form input {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    padding: 10px 12px;
+    text-align: center;
+  }
+
+  .login-form input:focus {
+    outline: none;
+    border-color: var(--accent);
+  }
+
+  .login-btn { margin-top: 8px; }
+
+  .login-error {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--red);
+    min-height: 14px;
+    margin-top: 4px;
+  }
