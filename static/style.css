@@ -1089,10 +1089,42 @@
   }
   .idea-tip-title { font-size: 15px; font-weight: 600; color: var(--text); }
   .idea-tip-detail { font-size: 12px; color: var(--text2); line-height: 1.55; }
-  .idea-fav-btn {
+  .idea-actions {
     position: absolute;
-    top: 10px;
-    right: 12px;
+    top: 8px;
+    right: 10px;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .idea-action-btn {
+    background: none;
+    border: none;
+    cursor: pointer;
+    font-size: 14px;
+    line-height: 1;
+    padding: 3px 5px;
+    border-radius: 4px;
+    color: var(--text3);
+    transition: color 0.15s, background 0.15s, opacity 0.15s;
+  }
+  .idea-edit-btn { color: var(--text2); }
+  .idea-edit-btn:hover { color: var(--accent); background: var(--surface); }
+  /* The default theme's --red is a muted rose; the cross should read as red. */
+  .idea-delete-btn { --delete-red: #e5484d; color: var(--delete-red); }
+  [data-theme] .idea-delete-btn { --delete-red: var(--red); }
+  .idea-delete-btn:hover { background: color-mix(in srgb, var(--delete-red) 16%, transparent); }
+  @media (hover: hover) {
+    .idea-action-btn { opacity: 0; }
+    .idea-card:hover .idea-action-btn,
+    .idea-action-btn:focus-visible { opacity: 1; }
+  }
+  .idea-card.editing,
+  .idea-card.editing:hover { transform: none; border-color: var(--accent); }
+  .idea-card.editing textarea,
+  .idea-card.editing input { width: 100%; box-sizing: border-box; resize: vertical; }
+  .idea-edit-buttons { display: flex; justify-content: flex-end; gap: 8px; }
+  .idea-fav-btn {
     background: none;
     border: none;
     cursor: pointer;

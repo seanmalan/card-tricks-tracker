@@ -1375,6 +1375,34 @@ function getIdeasCustom() {
 function saveIdeasCustom(arr) {
   localStorage.setItem('ideas_custom', JSON.stringify(arr));
 }
+// Edits to built-in items, keyed by id, and ids of built-ins the user deleted.
+function getIdeasOverrides() {
+  try { return JSON.parse(localStorage.getItem('ideas_overrides') || '{}'); }
+  catch { return {}; }
+}
+function saveIdeasOverrides(obj) {
+  localStorage.setItem('ideas_overrides', JSON.stringify(obj));
+}
+function getIdeasHidden() {
+  try { return new Set(JSON.parse(localStorage.getItem('ideas_hidden') || '[]')); }
+  catch { return new Set(); }
+}
+function saveIdeasHidden(set) {
+  localStorage.setItem('ideas_hidden', JSON.stringify([...set]));
+}
+
+// Built-in items with the user's edits applied and deleted ones removed.
+function ideasBuiltInsResolved(builtIns) {
+  const overrides = getIdeasOverrides();
+  const hidden = getIdeasHidden();
+  return builtIns.filter(it => !hidden.has(it.id)).map(it => ({ ...it, ...(overrides[it.id] || {}) }));
+}
+
+function findIdeaItem(id) {
+  const custom = getIdeasCustom().find(c => c.id === id);
+  if (custom) return custom;
+  return ideasBuiltInsResolved(_ideasBuiltIns || []).find(it => it.id === id);
+}
 
 // Built-in items shuffled once per session and reused on re-renders.
 let _ideasBuiltIns = null;
@@ -1384,17 +1412,21 @@ function ideaCardHTML(item, isFav) {
   const favCls = isFav ? ' active' : '';
   const favTitle = isFav ? 'Remove from favourites' : 'Add to favourites';
   const favIcon = isFav ? '★' : '☆';
-  const favBtn = `<button class="idea-fav-btn${favCls}" data-fav-id="${id}" onclick="event.stopPropagation();toggleIdeasFav('${id}')" title="${favTitle}">${favIcon}</button>`;
+  const favBtn = `<div class="idea-actions">
+      <button class="idea-action-btn idea-edit-btn" onclick="event.stopPropagation();editIdea('${id}')" title="Edit">✎</button>
+      <button class="idea-action-btn idea-delete-btn" onclick="event.stopPropagation();deleteIdea('${id}')" title="Delete">✕</button>
+      <button class="idea-fav-btn${favCls}" data-fav-id="${id}" onclick="event.stopPropagation();toggleIdeasFav('${id}')" title="${favTitle}">${favIcon}</button>
+    </div>`;
 
   if (item.type === 'tip') {
-    return `<div class="idea-card idea-tip">
+    return `<div class="idea-card idea-tip" data-idea-id="${id}">
       ${favBtn}
       <div class="idea-tip-label">Tip</div>
       <div class="idea-tip-title">${escapeHTML(item.tip)}</div>
       <div class="idea-tip-detail">${escapeHTML(item.detail)}</div>
     </div>`;
   }
-  return `<div class="idea-card idea-quote">
+  return `<div class="idea-card idea-quote" data-idea-id="${id}">
     ${favBtn}
     <div class="idea-symbol">${_ideaSymbol(id)}</div>
     <blockquote class="idea-text">"${escapeHTML(item.quote)}"</blockquote>
@@ -1413,7 +1445,7 @@ function renderIdeas() {
   }
   const favs   = getIdeasFavs();
   const custom = getIdeasCustom();
-  const all    = [...custom, ..._ideasBuiltIns];
+  const all    = [...custom, ...ideasBuiltInsResolved(_ideasBuiltIns)];
   grid.innerHTML = all.map(item => ideaCardHTML(item, favs.has(item.id))).join('');
 }
 
@@ -1446,6 +1478,89 @@ function addIdeaQuote() {
   renderIdeas();
 }
 
+function editIdea(id) {
+  const card = document.querySelector(`.idea-card[data-idea-id="${id}"]`);
+  const item = findIdeaItem(id);
+  if (!card || !item) return;
+  const isTip = item.type === 'tip';
+  card.classList.add('editing');
+  card.innerHTML = `
+    <div class="idea-tip-label" style="color:var(--text3)">Editing ${isTip ? 'tip' : 'quote'}</div>
+    <textarea class="idea-edit-main" rows="${isTip ? 2 : 3}" placeholder="${isTip ? 'Tip' : 'Quote'}">${escapeHTML(isTip ? item.tip : item.quote)}</textarea>
+    ${isTip
+      ? `<textarea class="idea-edit-sub" rows="3" placeholder="Detail">${escapeHTML(item.detail || '')}</textarea>`
+      : `<input type="text" class="idea-edit-sub" placeholder="Who said it?" value="${escapeHTML(item.author || '')}">`}
+    <div class="idea-edit-buttons">
+      <button class="btn btn-sm" onclick="cancelIdeaEdit('${id}')">Cancel</button>
+      <button class="btn btn-primary btn-sm" onclick="saveIdeaEdit('${id}')">Save</button>
+    </div>`;
+  card.onkeydown = (e) => {
+    if (e.key === 'Escape') cancelIdeaEdit(id);
+    else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) saveIdeaEdit(id);
+  };
+  const main = card.querySelector('.idea-edit-main');
+  main.focus();
+  main.setSelectionRange(main.value.length, main.value.length);
+}
+
+function replaceIdeaCard(id) {
+  const card = document.querySelector(`.idea-card[data-idea-id="${id}"]`);
+  const item = findIdeaItem(id);
+  if (!card) return;
+  if (!item) { card.remove(); return; }
+  card.outerHTML = ideaCardHTML(item, getIdeasFavs().has(id));
+}
+
+function cancelIdeaEdit(id) {
+  replaceIdeaCard(id);
+}
+
+function saveIdeaEdit(id) {
+  const card = document.querySelector(`.idea-card[data-idea-id="${id}"]`);
+  const item = findIdeaItem(id);
+  if (!card || !item) return;
+  const main = card.querySelector('.idea-edit-main').value.trim();
+  const sub  = card.querySelector('.idea-edit-sub').value.trim();
+  if (!main) { card.querySelector('.idea-edit-main').focus(); return; }
+  const changes = item.type === 'tip' ? { tip: main, detail: sub } : { quote: main, author: sub || 'Anonymous' };
+
+  const custom = getIdeasCustom();
+  const idx = custom.findIndex(c => c.id === id);
+  if (idx >= 0) {
+    custom[idx] = { ...custom[idx], ...changes };
+    saveIdeasCustom(custom);
+  } else {
+    const overrides = getIdeasOverrides();
+    overrides[id] = changes;
+    saveIdeasOverrides(overrides);
+  }
+  replaceIdeaCard(id);
+  renderIdeasNav();
+}
+
+async function deleteIdea(id) {
+  const item = findIdeaItem(id);
+  if (!item) return;
+  const label = item.type === 'tip' ? 'tip' : 'quote';
+  const ok = await appConfirm(`This ${label} will be removed from your Ideas.`, { title: `Delete ${label}?`, okLabel: 'Delete' });
+  if (!ok) return;
+
+  const custom = getIdeasCustom();
+  if (custom.some(c => c.id === id)) {
+    saveIdeasCustom(custom.filter(c => c.id !== id));
+  } else {
+    const hidden = getIdeasHidden();
+    hidden.add(id);
+    saveIdeasHidden(hidden);
+  }
+  const favs = getIdeasFavs();
+  if (favs.delete(id)) saveIdeasFavs(favs);
+
+  const card = document.querySelector(`.idea-card[data-idea-id="${id}"]`);
+  if (card) card.remove();
+  renderIdeasNav();
+}
+
 function toggleIdeasForm() {
   const f = document.getElementById('ideas-add-form');
   if (f) f.style.display = f.style.display === 'none' ? '' : 'none';
@@ -1458,8 +1573,13 @@ function renderIdeasNav() {
   if (!favs.size) { container.innerHTML = ''; return; }
   // Build lookup across all sources
   const lookup = new Map();
-  IDEAS_QUOTES.forEach((q, i) => lookup.set(`q${i}`, { text: q.quote, author: q.author, type: 'quote' }));
-  IDEAS_TIPS.forEach((t, i)   => lookup.set(`t${i}`, { text: t.tip,   author: t.detail, type: 'tip'   }));
+  const builtIns = ideasBuiltInsResolved([
+    ...IDEAS_QUOTES.map((q, i) => ({ ...q, id: `q${i}`, type: 'quote' })),
+    ...IDEAS_TIPS.map((t, i)   => ({ ...t, id: `t${i}`, type: 'tip'   })),
+  ]);
+  builtIns.forEach(it => lookup.set(it.id, it.type === 'tip'
+    ? { text: it.tip,   author: it.detail, type: 'tip'   }
+    : { text: it.quote, author: it.author, type: 'quote' }));
   getIdeasCustom().forEach(c  => lookup.set(c.id,    { text: c.quote,  author: c.author,  type: 'quote' }));
   container.innerHTML = [...favs].map(id => {
     const item = lookup.get(id);
