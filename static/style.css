@@ -479,7 +479,9 @@
   .item-card .item-link:hover { color: var(--accent2); }
   .item-dash-include {
     display: flex;
-    justify-content: flex-end;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
     margin-top: 10px;
     padding-top: 8px;
     border-top: 1px solid var(--border);
@@ -500,6 +502,24 @@
     padding: 9px 14px;
     min-height: 44px;
     transition: border-color 0.15s, color 0.15s;
+  }
+  /* Total reps tally, bottom left of library cards. */
+  .rep-tally {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 5px;
+    font-size: 11px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text3);
+    white-space: nowrap;
+  }
+  .rep-tally-num {
+    font-family: var(--font-mono);
+    font-size: 18px;
+    font-weight: 500;
+    color: var(--accent);
+    letter-spacing: 0.02em;
   }
   .item-dash-include label:hover { border-color: var(--accent); color: var(--text); }
   .item-dash-include input[type="checkbox"] {
@@ -963,7 +983,7 @@
     margin-left: 6px;
   }
 
-  /* Vertical-scroll dashboard list (Tricks in Progress, Moves Needing Work). */
+  /* Vertical-scroll dashboard list (Recent Sessions, Tricks in Progress, Moves Needing Work). */
   .dash-scroll-list {
     max-height: 360px;
     overflow-y: auto;
@@ -1254,4 +1274,117 @@
     color: var(--red);
     min-height: 14px;
     margin-top: 4px;
+  }
+
+  /* Log/edit session: quality on the left, reps stepper on the right. */
+  .session-bottom-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  .reps-group { margin-left: auto; text-align: right; }
+  .reps-group label { text-align: right; }
+  .reps-stepper { display: inline-flex; align-items: center; gap: 6px; }
+  .reps-stepper .reps-step { min-width: 34px; font-size: 15px; padding: 4px 0; }
+  .reps-stepper .reps-input {
+    width: 70px;
+    text-align: center;
+    font-family: var(--font-mono);
+    font-size: 16px;
+    -moz-appearance: textfield;
+  }
+  .reps-stepper .reps-input::-webkit-outer-spin-button,
+  .reps-stepper .reps-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+
+  /* ---- SUIT STORM (easter egg) ---- */
+  .ss-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 2000;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: rgba(0, 0, 0, 0.72);
+  }
+  .ss-overlay.open { display: flex; }
+  .ss-box {
+    width: 100%;
+    max-width: 680px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px 18px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .ss-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .ss-title { font-size: 20px; color: var(--text); }
+  .ss-title em { color: var(--accent); }
+  .ss-hud {
+    display: flex;
+    gap: 14px;
+    flex-wrap: wrap;
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--text3);
+  }
+  .ss-hud b { font-family: var(--font-mono); font-size: 14px; color: var(--text); font-weight: 500; margin-left: 4px; }
+  .ss-lives { color: var(--red); font-size: 15px; letter-spacing: 0.15em; }
+  .ss-close { margin-left: auto; }
+  .ss-canvas { display: block; border-radius: 6px; border: 1px solid var(--border); cursor: pointer; align-self: center; }
+  .ss-controls { display: flex; gap: 10px; align-items: center; justify-content: space-between; }
+  .ss-suits { display: flex; gap: 6px; }
+  .ss-suit { font-size: 20px; min-width: 48px; padding: 6px 0; line-height: 1; font-family: serif; }
+  .ss-suit.ss-red { color: var(--red); }
+  .ss-fire { min-width: 110px; font-size: 14px; }
+  .ss-help { font-size: 11px; color: var(--text3); line-height: 1.6; }
+  .ss-keys { display: block; color: var(--text3); opacity: 0.8; }
+  @media (hover: none) { .ss-keys { display: none; } }
+
+  /* Tricks / Sleights: sort and source filter row under the search bar. */
+  .library-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 18px;
+    margin: -6px 0 16px;
+  }
+  .lib-control {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 10px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--text3);
+  }
+  .lib-control select {
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12px;
+    letter-spacing: normal;
+    text-transform: none;
+    padding: 6px 8px;
+    max-width: 260px;
+  }
+  .lib-control select:focus { outline: none; border-color: var(--accent); }
+  .lib-count { font-size: 11px; color: var(--text3); margin-left: auto; }
+  .lib-group-count {
+    margin-left: 8px;
+    color: var(--text3);
+    font-weight: 400;
+    letter-spacing: 0.04em;
+  }
+  @media (max-width: 600px) {
+    .lib-control { flex: 1 1 100%; }
+    .lib-control select { flex: 1; max-width: none; }
+    .lib-count { margin-left: 0; }
   }
