@@ -479,7 +479,9 @@
   .item-card .item-link:hover { color: var(--accent2); }
   .item-dash-include {
     display: flex;
-    justify-content: flex-end;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
     margin-top: 10px;
     padding-top: 8px;
     border-top: 1px solid var(--border);
@@ -500,6 +502,24 @@
     padding: 9px 14px;
     min-height: 44px;
     transition: border-color 0.15s, color 0.15s;
+  }
+  /* Total reps tally, bottom left of library cards. */
+  .rep-tally {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 5px;
+    font-size: 11px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text3);
+    white-space: nowrap;
+  }
+  .rep-tally-num {
+    font-family: var(--font-mono);
+    font-size: 18px;
+    font-weight: 500;
+    color: var(--accent);
+    letter-spacing: 0.02em;
   }
   .item-dash-include label:hover { border-color: var(--accent); color: var(--text); }
   .item-dash-include input[type="checkbox"] {
@@ -963,7 +983,7 @@
     margin-left: 6px;
   }
 
-  /* Vertical-scroll dashboard list (Tricks in Progress, Moves Needing Work). */
+  /* Vertical-scroll dashboard list (Recent Sessions, Tricks in Progress, Moves Needing Work). */
   .dash-scroll-list {
     max-height: 360px;
     overflow-y: auto;
@@ -1255,3 +1275,26 @@
     min-height: 14px;
     margin-top: 4px;
   }
+
+  /* Log/edit session: quality on the left, reps stepper on the right. */
+  .session-bottom-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  .reps-group { margin-left: auto; text-align: right; }
+  .reps-group label { text-align: right; }
+  .reps-stepper { display: inline-flex; align-items: center; gap: 6px; }
+  .reps-stepper .reps-step { min-width: 34px; font-size: 15px; padding: 4px 0; }
+  .reps-stepper .reps-input {
+    width: 70px;
+    text-align: center;
+    font-family: var(--font-mono);
+    font-size: 16px;
+    -moz-appearance: textfield;
+  }
+  .reps-stepper .reps-input::-webkit-outer-spin-button,
+  .reps-stepper .reps-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+

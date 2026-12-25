@@ -137,7 +137,7 @@
         </div>
         <div class="panel">
           <div class="panel-title">Recent Sessions</div>
-          <div id="dash-recent-sessions">
+          <div id="dash-recent-sessions" class="dash-scroll-list">
             <div class="empty-state" style="padding:20px">
               <p>No sessions logged yet.</p>
               <button class="btn btn-primary btn-sm" onclick="openModal('modal-session')">Log First Session</button>
@@ -317,6 +317,10 @@
               <div id="td-count" class="td-readonly">0</div>
             </div>
             <div class="form-group">
+              <label>Total Reps</label>
+              <div id="td-reps" class="td-readonly">0</div>
+            </div>
+            <div class="form-group">
               <label>Source / Creator</label>
               <input type="text" id="td-source">
             </div>
@@ -414,6 +418,10 @@
             <div class="form-group">
               <label>Times Practised</label>
               <div id="md-count" class="td-readonly">0</div>
+            </div>
+            <div class="form-group">
+              <label>Total Reps</label>
+              <div id="md-reps" class="td-readonly">0</div>
             </div>
             <div class="form-group">
               <label>Source / Reference</label>
@@ -602,14 +610,24 @@
           <div class="checklist" id="s-tricks-list"><div style="color:var(--text3);font-size:12px;padding:10px 12px">No tricks in your library yet.</div></div>
         </div>
         <div class="form-group"><label>Notes</label><textarea id="s-notes" placeholder="What went well? What needs more work? Any breakthroughs?"></textarea></div>
-        <div class="form-group">
-          <label>Session Quality</label>
-          <div class="star-rating" id="s-rating" data-val="0">
-            <span class="star" data-v="1" onclick="setRating('s-rating',1)">★</span>
-            <span class="star" data-v="2" onclick="setRating('s-rating',2)">★</span>
-            <span class="star" data-v="3" onclick="setRating('s-rating',3)">★</span>
-            <span class="star" data-v="4" onclick="setRating('s-rating',4)">★</span>
-            <span class="star" data-v="5" onclick="setRating('s-rating',5)">★</span>
+        <div class="session-bottom-row">
+          <div class="form-group">
+            <label>Session Quality</label>
+            <div class="star-rating" id="s-rating" data-val="0">
+              <span class="star" data-v="1" onclick="setRating('s-rating',1)">★</span>
+              <span class="star" data-v="2" onclick="setRating('s-rating',2)">★</span>
+              <span class="star" data-v="3" onclick="setRating('s-rating',3)">★</span>
+              <span class="star" data-v="4" onclick="setRating('s-rating',4)">★</span>
+              <span class="star" data-v="5" onclick="setRating('s-rating',5)">★</span>
+            </div>
+          </div>
+          <div class="form-group reps-group">
+            <label for="s-reps" title="Added to every trick and sleight ticked above">Reps</label>
+            <div class="reps-stepper" id="s-reps-stepper">
+            <button type="button" class="btn btn-sm reps-step" onclick="stepReps('s-reps',-1)" aria-label="One less rep">−</button>
+            <input type="number" id="s-reps" class="reps-input" value="1" min="1" max="9999" step="1" inputmode="numeric" aria-label="Reps">
+            <button type="button" class="btn btn-sm reps-step" onclick="stepReps('s-reps',1)" aria-label="One more rep">+</button>
+          </div>
           </div>
         </div>
       </div>
@@ -785,14 +803,24 @@
         <label>Notes</label>
         <textarea id="es-notes" rows="3"></textarea>
       </div>
-      <div class="form-group">
-        <label>Rating</label>
-        <div class="star-rating" id="es-rating" data-val="0">
-          <span class="star" data-v="1" onclick="setRating('es-rating',1)">★</span>
-          <span class="star" data-v="2" onclick="setRating('es-rating',2)">★</span>
-          <span class="star" data-v="3" onclick="setRating('es-rating',3)">★</span>
-          <span class="star" data-v="4" onclick="setRating('es-rating',4)">★</span>
-          <span class="star" data-v="5" onclick="setRating('es-rating',5)">★</span>
+      <div class="session-bottom-row">
+        <div class="form-group">
+          <label>Rating</label>
+          <div class="star-rating" id="es-rating" data-val="0">
+            <span class="star" data-v="1" onclick="setRating('es-rating',1)">★</span>
+            <span class="star" data-v="2" onclick="setRating('es-rating',2)">★</span>
+            <span class="star" data-v="3" onclick="setRating('es-rating',3)">★</span>
+            <span class="star" data-v="4" onclick="setRating('es-rating',4)">★</span>
+            <span class="star" data-v="5" onclick="setRating('es-rating',5)">★</span>
+          </div>
+        </div>
+        <div class="form-group reps-group">
+          <label for="es-reps">Reps</label>
+          <div class="reps-stepper" id="es-reps-stepper">
+            <button type="button" class="btn btn-sm reps-step" onclick="stepReps('es-reps',-1)" aria-label="One less rep">−</button>
+            <input type="number" id="es-reps" class="reps-input" value="1" min="1" max="9999" step="1" inputmode="numeric" aria-label="Reps">
+            <button type="button" class="btn btn-sm reps-step" onclick="stepReps('es-reps',1)" aria-label="One more rep">+</button>
+          </div>
         </div>
       </div>
     </div>
@@ -828,6 +856,6 @@
   </div>
 </div>
 
-<script src="/static/app.js?v=5" defer></script>
+<script src="/static/app.js?v=6" defer></script>
 </body>
 </html>

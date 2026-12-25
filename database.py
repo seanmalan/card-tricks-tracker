@@ -195,6 +195,13 @@ def init_db():
         except sqlite3.OperationalError:
             pass
 
+    # Reps done in a session, applied to every move/trick it links. Sessions
+    # that pre-date this column count as one rep each.
+    try:
+        c.execute("ALTER TABLE sessions ADD COLUMN reps INTEGER NOT NULL DEFAULT 1")
+    except sqlite3.OperationalError:
+        pass
+
     conn.commit()
     conn.close()
 
@@ -437,15 +444,34 @@ def get_session(user_id, session_id):
     return s
 
 
+MAX_REPS = 9999
+
+
+def _parse_reps(value, default=1):
+    """Reps for a session: a whole number from 1 to MAX_REPS."""
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+        raise ValueError("Reps must be a whole number")
+    try:
+        reps = int(value)
+    except (TypeError, ValueError):
+        raise ValueError("Reps must be a whole number")
+    if not 1 <= reps <= MAX_REPS:
+        raise ValueError(f"Reps must be between 1 and {MAX_REPS}")
+    return reps
+
+
 def create_session(user_id, data):
     """Insert a session and return its id with the linked-items dict."""
+    reps = _parse_reps(data.get("reps"))
     conn = get_connection()
     today = date.today().isoformat()
     session_date = data["date"]
     c = conn.cursor()
     c.execute(
-        "INSERT INTO sessions (date, duration_mins, title, focus, notes, rating, created_at, user_id) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO sessions (date, duration_mins, title, focus, notes, rating, reps, created_at, user_id) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             session_date,
             data.get("duration", 0),
@@ -453,6 +479,7 @@ def create_session(user_id, data):
             data.get("focus", ""),
             data.get("notes", ""),
             data.get("rating", 0),
+            reps,
             today,
             user_id,
         ),
@@ -499,7 +526,7 @@ def create_session(user_id, data):
 
 
 def update_session(user_id, session_id, data):
-    """Edit a session's date/duration/title/focus/notes/rating in place.
+    """Edit a session's date/duration/title/focus/notes/rating/reps in place.
 
     Linked moves/tricks are not editable here (delete + re-create the session
     if you want to change those). If the date changes, last_practiced for any
@@ -508,7 +535,7 @@ def update_session(user_id, session_id, data):
     conn = get_connection()
     c = conn.cursor()
     existing = c.execute(
-        "SELECT date FROM sessions WHERE id = ? AND deleted_at IS NULL AND user_id = ?",
+        "SELECT date, reps FROM sessions WHERE id = ? AND deleted_at IS NULL AND user_id = ?",
         (session_id, user_id),
     ).fetchone()
     if not existing:
@@ -517,8 +544,14 @@ def update_session(user_id, session_id, data):
 
     old_date = existing["date"]
     new_date = data.get("date") or old_date
+    # Callers that don't send reps keep the session's current count.
+    try:
+        reps = _parse_reps(data.get("reps"), default=existing["reps"])
+    except ValueError:
+        conn.close()
+        raise
     c.execute(
-        "UPDATE sessions SET date=?, duration_mins=?, title=?, focus=?, notes=?, rating=? WHERE id=?",
+        "UPDATE sessions SET date=?, duration_mins=?, title=?, focus=?, notes=?, rating=?, reps=? WHERE id=?",
         (
             new_date,
             data.get("duration", 0),
@@ -526,6 +559,7 @@ def update_session(user_id, session_id, data):
             data.get("focus", ""),
             data.get("notes", ""),
             data.get("rating", 0),
+            reps,
             session_id,
         ),
     )
@@ -659,10 +693,21 @@ def restore_session(user_id, session_id):
 
 # ---- MOVES ----
 
+# Total reps for a move/trick: the reps of every live session that links it.
+_MOVE_REPS = (
+    "COALESCE((SELECT SUM(s.reps) FROM session_moves sm JOIN sessions s ON s.id = sm.session_id "
+    "WHERE sm.move_id = moves.id AND s.deleted_at IS NULL), 0) AS rep_count"
+)
+_TRICK_REPS = (
+    "COALESCE((SELECT SUM(s.reps) FROM session_tricks st JOIN sessions s ON s.id = st.session_id "
+    "WHERE st.trick_id = tricks.id AND s.deleted_at IS NULL), 0) AS rep_count"
+)
+
+
 def get_moves(user_id):
     conn = get_connection()
     rows = conn.execute(
-        "SELECT * FROM moves WHERE deleted_at IS NULL AND user_id = ? ORDER BY name ASC",
+        f"SELECT moves.*, {_MOVE_REPS} FROM moves WHERE deleted_at IS NULL AND user_id = ? ORDER BY name ASC",
         (user_id,),
     ).fetchall()
     conn.close()
@@ -754,7 +799,7 @@ def set_move_dashboard_include(user_id, move_id, include):
 def get_tricks(user_id):
     conn = get_connection()
     rows = conn.execute(
-        "SELECT * FROM tricks WHERE deleted_at IS NULL AND user_id = ? ORDER BY name ASC",
+        f"SELECT tricks.*, {_TRICK_REPS} FROM tricks WHERE deleted_at IS NULL AND user_id = ? ORDER BY name ASC",
         (user_id,),
     ).fetchall()
     conn.close()
@@ -930,7 +975,7 @@ def get_move_history(user_id, move_id):
         conn.close()
         return None
     sessions = rows_to_list(conn.execute(
-        "SELECT s.id, s.date, s.title, s.duration_mins, s.rating "
+        "SELECT s.id, s.date, s.title, s.duration_mins, s.rating, s.reps "
         "FROM sessions s JOIN session_moves sm ON sm.session_id = s.id "
         "WHERE sm.move_id = ? AND s.deleted_at IS NULL AND s.user_id = ? "
         "ORDER BY s.date DESC, s.id DESC",
@@ -950,7 +995,7 @@ def get_trick_history(user_id, trick_id):
         conn.close()
         return None
     sessions = rows_to_list(conn.execute(
-        "SELECT s.id, s.date, s.title, s.duration_mins, s.rating "
+        "SELECT s.id, s.date, s.title, s.duration_mins, s.rating, s.reps "
         "FROM sessions s JOIN session_tricks st ON st.session_id = s.id "
         "WHERE st.trick_id = ? AND s.deleted_at IS NULL AND s.user_id = ? "
         "ORDER BY s.date DESC, s.id DESC",

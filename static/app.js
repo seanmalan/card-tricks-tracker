@@ -251,6 +251,7 @@ function goToSessionStep2() {
     sessionCategory === 'moves' ? 'Sleights' : 'Tricks';
   document.getElementById('s-date').value = todayLocal();
   setRating('s-rating', 0);
+  setReps('s-reps', 1);
   onFocusChange('');
   populateSessionChecklists();
 
@@ -319,6 +320,14 @@ function setRating(id, val) {
   el.querySelectorAll('.star').forEach(s => s.classList.toggle('active', parseInt(s.dataset.v) <= val));
 }
 
+// Reps stepper in the log/edit session modals.
+function getReps(id) {
+  const n = parseInt(document.getElementById(id).value, 10);
+  return Number.isFinite(n) ? Math.min(Math.max(n, 1), 9999) : 1;
+}
+function setReps(id, n) { document.getElementById(id).value = n; }
+function stepReps(id, delta) { setReps(id, Math.min(Math.max(getReps(id) + delta, 1), 9999)); }
+
 function getRating(id) { return parseInt(document.getElementById(id).dataset.val) || 0; }
 function renderStars(n) { return '★'.repeat(n) + '☆'.repeat(5 - n); }
 function formatDate(d) {
@@ -337,6 +346,7 @@ async function saveSession() {
     focus: document.getElementById('s-focus').value,
     notes: document.getElementById('s-notes').value.trim(),
     rating: getRating('s-rating'),
+    reps: getReps('s-reps'),
     move_ids: getCheckedIds('s-moves-list'),
     trick_ids: getCheckedIds('s-tricks-list'),
   });
@@ -350,6 +360,7 @@ function resetSessionForm() {
   document.getElementById('s-focus').value = '';
   onFocusChange('');
   setRating('s-rating', 0);
+  setReps('s-reps', 1);
   msReset();
   document.querySelectorAll('#s-moves-list .check-item, #s-tricks-list .check-item').forEach(el => {
     el.classList.remove('selected');
@@ -375,6 +386,7 @@ function openEditSession(id) {
   document.getElementById('es-focus').value    = s.focus || '';
   document.getElementById('es-notes').value    = s.notes || '';
   setRating('es-rating', s.rating || 0);
+  setReps('es-reps', s.reps || 1);
   closeModal('modal-view-session');
   document.getElementById('modal-edit-session').classList.add('open');
 }
@@ -388,6 +400,7 @@ async function saveSessionEdit() {
     focus:    document.getElementById('es-focus').value.trim(),
     notes:    document.getElementById('es-notes').value.trim(),
     rating:   getRating('es-rating'),
+    reps:     getReps('es-reps'),
   };
   if (!body.date) { alert('Please select a date.'); return; }
   const res = await api('PUT', '/sessions/' + id, body);
@@ -407,6 +420,7 @@ function viewSession(id) {
       <div><span style="color:var(--text3);font-size:10px;text-transform:uppercase;letter-spacing:.1em">Date</span><br><span>${escapeHTML(formatDate(s.date))}</span></div>
       <div><span style="color:var(--text3);font-size:10px;text-transform:uppercase;letter-spacing:.1em">Duration</span><br><span>${s.duration_mins ? escapeHTML(s.duration_mins + ' min') : '—'}</span></div>
     </div>
+    <div class="form-group"><span style="color:var(--text3);font-size:10px;text-transform:uppercase;letter-spacing:.1em">Reps</span><br><span>${Number(s.reps) || 1}</span></div>
     ${s.focus ? `<div class="form-group"><span style="color:var(--text3);font-size:10px;text-transform:uppercase;letter-spacing:.1em">Focus</span><br><span class="tag">${escapeHTML(s.focus)}</span></div>` : ''}
     ${linkedMoves  ? `<div class="form-group"><span style="color:var(--text3);font-size:10px;text-transform:uppercase;letter-spacing:.1em">Moves Practiced</span><br><div style="margin-top:4px">${linkedMoves}</div></div>` : ''}
     ${linkedTricks ? `<div class="form-group"><span style="color:var(--text3);font-size:10px;text-transform:uppercase;letter-spacing:.1em">Tricks Practiced</span><br><div style="margin-top:4px">${linkedTricks}</div></div>` : ''}
@@ -504,6 +518,8 @@ const VALID_MOVE_LEVELS = new Set(['beginner','developing','proficient','perform
 function moveCardHTML(m, showActions) {
   const safeLevel = VALID_MOVE_LEVELS.has(m.level) ? m.level : 'beginner';
   const count = Number(m.practice_count) || 0;
+  const reps = Number(m.rep_count) || 0;
+  const repTally = `<span class="rep-tally" title="Total reps across all sessions"><span class="rep-tally-num">${reps}</span> rep${reps === 1 ? '' : 's'}</span>`;
   const lastPracticed = m.last_practiced
     ? `<span class="item-practiced">Last practiced: ${escapeHTML(m.last_practiced)}</span>`
     : '<span class="item-practiced">Never practiced</span>';
@@ -536,6 +552,7 @@ function moveCardHTML(m, showActions) {
       <button class="btn btn-sm btn-danger" ${stop}deleteMove(${m.id})">Delete</button>
     </div>
     <div class="item-dash-include">
+      ${repTally}
       <label onclick="event.stopPropagation()">
         <input type="checkbox" ${dashInclude ? 'checked' : ''} onchange="setMoveDashboard(${m.id}, this.checked)">
         Include in dashboard
@@ -690,6 +707,7 @@ function openTrickDetail(id) {
   setRating('td-rating', t.rating || 0);
   document.getElementById('td-last').textContent  = t.last_practiced || 'Never practiced';
   document.getElementById('td-count').textContent = (Number(t.practice_count) || 0) + '×';
+  document.getElementById('td-reps').textContent  = Number(t.rep_count) || 0;
 
   const tutBtn = document.getElementById('td-tutorial-btn');
   const safeLink = safeUrl(t.link);
@@ -789,6 +807,7 @@ function openMoveDetail(id) {
   setRating('md-rating', m.rating || 0);
   document.getElementById('md-last').textContent  = m.last_practiced || 'Never practiced';
   document.getElementById('md-count').textContent = (Number(m.practice_count) || 0) + '×';
+  document.getElementById('md-reps').textContent  = Number(m.rep_count) || 0;
 
   document.getElementById('md-history-btn').onclick = () => showMoveHistory(id);
   document.getElementById('md-delete-btn').onclick  = async () => {
@@ -900,6 +919,8 @@ function trickCardHTML(t, showActions) {
     ? `<span class="item-practiced">Last practiced: ${escapeHTML(t.last_practiced)}</span>`
     : '<span class="item-practiced">Never practiced</span>';
   const count = Number(t.practice_count) || 0;
+  const reps = Number(t.rep_count) || 0;
+  const repTally = `<span class="rep-tally" title="Total reps across all sessions"><span class="rep-tally-num">${reps}</span> rep${reps === 1 ? '' : 's'}</span>`;
   // On the main library, the card body itself navigates to the detail page.
   // Action buttons stop propagation so they don't double-fire.
   const cardClass = 'item-card is-clickable';
@@ -941,6 +962,7 @@ function trickCardHTML(t, showActions) {
       <button class="btn btn-sm btn-danger" ${stop}deleteTrick(${t.id})">Delete</button>
     </div>
     <div class="item-dash-include">
+      ${repTally}
       <label onclick="event.stopPropagation()">
         <input type="checkbox" ${dashInclude ? 'checked' : ''} onchange="setTrickDashboard(${t.id}, this.checked)">
         Include in dashboard
@@ -1041,10 +1063,12 @@ function _renderHistory(data, kind) {
   document.getElementById('hist-title').innerHTML = title;
   const sessions = data.sessions || [];
   const totalMins = sessions.reduce((acc, s) => acc + (s.duration_mins || 0), 0);
+  const totalReps = sessions.reduce((acc, s) => acc + (Number(s.reps) || 1), 0);
   const summary = `
     <div style="display:flex;gap:18px;margin-bottom:14px;font-size:12px;color:var(--text2)">
       <span><strong style="color:var(--text)">${sessions.length}</strong> session${sessions.length===1?'':'s'}</span>
       <span><strong style="color:var(--text)">${totalMins}</strong> min total</span>
+      <span><strong style="color:var(--text)">${totalReps}</strong> rep${totalReps===1?'':'s'}</span>
       ${item.last_practiced ? `<span>Last: <strong style="color:var(--text)">${escapeHTML(item.last_practiced)}</strong></span>` : ''}
     </div>`;
   const sparkline = _historySparkline(sessions);
@@ -1057,7 +1081,7 @@ function _renderHistory(data, kind) {
           </div>
           <div class="session-info">
             <div class="title">${escapeHTML(s.title)}</div>
-            <div class="meta">${s.duration_mins ? `<span>◷ ${s.duration_mins} min</span>` : ''}</div>
+            <div class="meta">${s.duration_mins ? `<span>◷ ${s.duration_mins} min</span>` : ''}<span>${Number(s.reps) || 1} rep${(Number(s.reps) || 1) === 1 ? '' : 's'}</span></div>
           </div>
           <div class="session-rating">${renderStars(s.rating)}</div>
         </div>`).join('')
@@ -1186,7 +1210,7 @@ function updateAll() {
   document.getElementById('tricks-count-label').textContent   = tricks.length + ' trick' + (tricks.length!==1?'s':'');
 
   // Render lists
-  renderSessions(sessions, 'dash-recent-sessions', 3);
+  renderSessions(sessions, 'dash-recent-sessions', 25);
   renderSessions(sessions, 'sessions-list', 0);
   renderMoves('dash-moves-list', d.moves_needing_work || []);
   renderMoves('moves-list', moves);
