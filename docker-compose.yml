@@ -13,7 +13,7 @@ services:
       - ./data:/data
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "python3 -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:5757/api/dashboard',timeout=3).status==200 else 1)\""]
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:5757/',timeout=3).status==200 else 1)\""]
       interval: 30s
       timeout: 5s
       retries: 3
