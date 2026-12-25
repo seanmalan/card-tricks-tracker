@@ -193,6 +193,24 @@
         <input type="text" id="moves-search" placeholder="Search sleights…" oninput="filterMoves()" autocomplete="off">
         <span class="tricks-search-icon">⌕</span>
       </div>
+      <div class="library-controls">
+        <label class="lib-control"><span>Sort</span>
+          <select id="moves-sort" onchange="filterMoves()">
+            <option value="name">A–Z</option>
+            <option value="newest">Newest added</option>
+            <option value="oldest">Oldest added</option>
+            <option value="source">Source A–Z</option>
+            <option value="most">Most practised</option>
+            <option value="least">Least practised</option>
+          </select>
+        </label>
+        <label class="lib-control"><span>Source</span>
+          <select id="moves-source" onchange="filterMoves()">
+            <option value="__all__">All sources</option>
+          </select>
+        </label>
+        <span class="lib-count" id="moves-lib-count"></span>
+      </div>
       <div class="tricks-body">
         <div id="moves-list">
           <div class="empty-state">
@@ -217,6 +235,24 @@
       <div class="tricks-search-bar">
         <input type="text" id="tricks-search" placeholder="Search tricks…" oninput="filterTricks()" autocomplete="off">
         <span class="tricks-search-icon">⌕</span>
+      </div>
+      <div class="library-controls">
+        <label class="lib-control"><span>Sort</span>
+          <select id="tricks-sort" onchange="filterTricks()">
+            <option value="name">A–Z</option>
+            <option value="newest">Newest added</option>
+            <option value="oldest">Oldest added</option>
+            <option value="source">Source A–Z</option>
+            <option value="most">Most practised</option>
+            <option value="least">Least practised</option>
+          </select>
+        </label>
+        <label class="lib-control"><span>Source</span>
+          <select id="tricks-source" onchange="filterTricks()">
+            <option value="__all__">All sources</option>
+          </select>
+        </label>
+        <span class="lib-count" id="tricks-lib-count"></span>
       </div>
       <div class="tricks-body">
         <div id="tricks-list">
@@ -856,7 +892,7 @@
   </div>
 </div>
 
-<script src="/static/app.js?v=6" defer></script>
+<script src="/static/app.js?v=7" defer></script>
 <script src="/static/suitstorm.js?v=1" defer></script>
 </body>
 </html>

@@ -1345,3 +1345,46 @@
   .ss-help { font-size: 11px; color: var(--text3); line-height: 1.6; }
   .ss-keys { display: block; color: var(--text3); opacity: 0.8; }
   @media (hover: none) { .ss-keys { display: none; } }
+
+  /* Tricks / Sleights: sort and source filter row under the search bar. */
+  .library-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 18px;
+    margin: -6px 0 16px;
+  }
+  .lib-control {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 10px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--text3);
+  }
+  .lib-control select {
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12px;
+    letter-spacing: normal;
+    text-transform: none;
+    padding: 6px 8px;
+    max-width: 260px;
+  }
+  .lib-control select:focus { outline: none; border-color: var(--accent); }
+  .lib-count { font-size: 11px; color: var(--text3); margin-left: auto; }
+  .lib-group-count {
+    margin-left: 8px;
+    color: var(--text3);
+    font-weight: 400;
+    letter-spacing: 0.04em;
+  }
+  @media (max-width: 600px) {
+    .lib-control { flex: 1 1 100%; }
+    .lib-control select { flex: 1; max-width: none; }
+    .lib-count { margin-left: 0; }
+  }

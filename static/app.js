@@ -586,31 +586,10 @@ function renderMoves(containerId, list) {
     target.innerHTML = list.map(m => moveCardHTML(m, false)).join('');
     return;
   }
-  const sorted = [...list].sort((a, b) => a.name.localeCompare(b.name));
-  const groups = {};
-  sorted.forEach(m => {
-    const letter = m.name[0].toUpperCase();
-    if (!groups[letter]) groups[letter] = [];
-    groups[letter].push(m);
-  });
-  let html = '';
-  Object.keys(groups).sort().forEach(letter => {
-    html += `<div class="tricks-letter-heading" id="moves-letter-${letter}">${letter}</div>`;
-    html += groups[letter].map(m => moveCardHTML(m, true)).join('');
-  });
-  target.innerHTML = html;
-  buildAlphaIndexFor(Object.keys(groups), 'moves-alpha-index', 'moves-letter');
+  renderLibraryGroups(LIB.moves, target, list, document.getElementById('moves-sort').value);
 }
 
-function filterMoves() {
-  const q = document.getElementById('moves-search').value.trim().toLowerCase();
-  const filtered = q ? moves.filter(m => m.name.toLowerCase().includes(q) || (m.category || '').toLowerCase().includes(q) || (m.notes || '').toLowerCase().includes(q)) : moves;
-  renderMoves('moves-list', filtered);
-  if (q && filtered.length === 0) {
-    document.getElementById('moves-list').innerHTML = `<div class="tricks-no-results">No sleights match "<strong>${escapeHTML(q)}</strong>"</div>`;
-    buildAlphaIndexFor([], 'moves-alpha-index', 'moves-letter');
-  }
-}
+function filterMoves() { applyLibrary('moves'); }
 
 // ---- TRICKS ----
 const METHOD_LETTER = { self_working: 'S', mnemonics: 'M', fluffy: 'F', knucklebusters: 'K' };
@@ -984,36 +963,14 @@ function renderTricks(containerId, list) {
     target.innerHTML = list.map(t => trickCardHTML(t, false)).join('');
     return;
   }
-  // Alphabetical grouped render for the main tricks page
-  const sorted = [...list].sort((a, b) => a.name.localeCompare(b.name));
-  const groups = {};
-  sorted.forEach(t => {
-    const letter = t.name[0].toUpperCase();
-    if (!groups[letter]) groups[letter] = [];
-    groups[letter].push(t);
-  });
-  let html = '';
-  Object.keys(groups).sort().forEach(letter => {
-    html += `<div class="tricks-letter-heading" id="tricks-letter-${letter}">${letter}</div>`;
-    html += groups[letter].map(t => trickCardHTML(t, true)).join('');
-  });
-  target.innerHTML = html;
-  buildAlphaIndex(Object.keys(groups));
+  renderLibraryGroups(LIB.tricks, target, list, document.getElementById('tricks-sort').value);
 }
 
 function buildAlphaIndex(activeLetters) {
   buildAlphaIndexFor(activeLetters, 'tricks-alpha-index', 'tricks-letter');
 }
 
-function filterTricks() {
-  const q = document.getElementById('tricks-search').value.trim().toLowerCase();
-  const filtered = q ? tricks.filter(t => t.name.toLowerCase().includes(q) || (t.type || '').toLowerCase().includes(q) || (t.notes || '').toLowerCase().includes(q)) : tricks;
-  renderTricks('tricks-list', filtered);
-  if (q && filtered.length === 0) {
-    document.getElementById('tricks-list').innerHTML = `<div class="tricks-no-results">No tricks match "<strong>${escapeHTML(q)}</strong>"</div>`;
-    buildAlphaIndex([]);
-  }
-}
+function filterTricks() { applyLibrary('tricks'); }
 
 // ---- DASHBOARD RENDER ----
 function buildChart(data) {
@@ -1213,9 +1170,9 @@ function updateAll() {
   renderSessions(sessions, 'dash-recent-sessions', 25);
   renderSessions(sessions, 'sessions-list', 0);
   renderMoves('dash-moves-list', d.moves_needing_work || []);
-  renderMoves('moves-list', moves);
+  refreshLibrary('moves');
   renderTricks('dash-tricks-list', d.tricks_in_progress || []);
-  renderTricks('tricks-list', tricks);
+  refreshLibrary('tricks');
   buildChart(d.thirty_days);
   updateFreqStats(d.thirty_days);
 }
@@ -1322,6 +1279,161 @@ async function logTimerSession() {
   timerReset();
   await loadAll();
   alert(`Session logged: "${name}" — ${dur} minutes`);
+}
+
+// ---- LIBRARY SORT & SOURCE FILTER (Tricks and Sleights pages) ----
+const LIB = {
+  moves: {
+    listId: 'moves-list', searchId: 'moves-search', sortId: 'moves-sort', sourceId: 'moves-source',
+    countId: 'moves-lib-count', indexId: 'moves-alpha-index', prefix: 'moves-letter', noun: 'sleights',
+    items: () => moves, card: m => moveCardHTML(m, true),
+    searchText: m => [m.name, m.category, m.notes, m.source],
+  },
+  tricks: {
+    listId: 'tricks-list', searchId: 'tricks-search', sortId: 'tricks-sort', sourceId: 'tricks-source',
+    countId: 'tricks-lib-count', indexId: 'tricks-alpha-index', prefix: 'tricks-letter', noun: 'tricks',
+    items: () => tricks, card: t => trickCardHTML(t, true),
+    searchText: t => [t.name, t.type, t.notes, t.source],
+  },
+};
+const LIB_ALL = '__all__';
+const LIB_NONE = '__none__';
+
+// Sources are free text, so "Daniel Roy", "daniel roy " and "Daniel Roy."
+// count as one source.
+function sourceLabel(src) { return (src || '').trim().replace(/\s+/g, ' ').replace(/[\s.]+$/, ''); }
+function sourceKey(src)   { return sourceLabel(src).toLowerCase(); }
+
+function getLibPrefs(kind) {
+  try { return JSON.parse(localStorage.getItem(`lib_${kind}_prefs`) || '{}'); } catch { return {}; }
+}
+function saveLibPrefs(kind, prefs) {
+  try { localStorage.setItem(`lib_${kind}_prefs`, JSON.stringify(prefs)); } catch { /* private mode */ }
+}
+
+// Rebuild the source dropdown from the current items, keeping the selection
+// when that source still exists.
+function populateSourceFilter(kind) {
+  const cfg = LIB[kind];
+  const select = document.getElementById(cfg.sourceId);
+  if (!select) return;
+  const wanted = select.dataset.ready ? select.value : (getLibPrefs(kind).source || LIB_ALL);
+  const sources = new Map();
+  let none = 0;
+  cfg.items().forEach(it => {
+    const key = sourceKey(it.source);
+    if (!key) { none++; return; }
+    if (!sources.has(key)) sources.set(key, { label: sourceLabel(it.source), count: 0 });
+    sources.get(key).count++;
+  });
+  const opts = [...sources.entries()].sort((a, b) => a[1].label.localeCompare(b[1].label));
+  select.innerHTML =
+    `<option value="${LIB_ALL}">All sources (${cfg.items().length})</option>` +
+    opts.map(([key, s]) => `<option value="${escapeHTML(key)}">${escapeHTML(s.label)} (${s.count})</option>`).join('') +
+    (none ? `<option value="${LIB_NONE}">No source (${none})</option>` : '');
+  select.value = [...select.options].some(o => o.value === wanted) ? wanted : LIB_ALL;
+
+  const sort = document.getElementById(cfg.sortId);
+  if (!select.dataset.ready && sort) {
+    const s = getLibPrefs(kind).sort;
+    if ([...sort.options].some(o => o.value === s)) sort.value = s;
+  }
+  select.dataset.ready = '1';
+}
+
+function refreshLibrary(kind) {
+  populateSourceFilter(kind);
+  applyLibrary(kind);
+}
+
+function applyLibrary(kind) {
+  const cfg = LIB[kind];
+  const target = document.getElementById(cfg.listId);
+  if (!target) return;
+  const q = document.getElementById(cfg.searchId).value.trim().toLowerCase();
+  const sort = document.getElementById(cfg.sortId).value;
+  const source = document.getElementById(cfg.sourceId).value;
+  saveLibPrefs(kind, { sort, source });
+
+  const all = cfg.items();
+  let list = all;
+  if (source === LIB_NONE) list = list.filter(it => !sourceKey(it.source));
+  else if (source !== LIB_ALL) list = list.filter(it => sourceKey(it.source) === source);
+  if (q) list = list.filter(it => cfg.searchText(it).some(v => (v || '').toLowerCase().includes(q)));
+
+  const countEl = document.getElementById(cfg.countId);
+  if (countEl) countEl.textContent = list.length === all.length ? '' : `Showing ${list.length} of ${all.length}`;
+
+  if (!all.length) {
+    // Nothing in the library at all: the renderer shows its empty state.
+    (kind === 'moves' ? renderMoves : renderTricks)(cfg.listId, all);
+    return;
+  }
+  if (!list.length) {
+    const why = q ? `match "<strong>${escapeHTML(q)}</strong>"` : 'from this source';
+    target.innerHTML = `<div class="tricks-no-results">No ${cfg.noun} ${why}${q && source !== LIB_ALL ? ' from this source' : ''}</div>`;
+    buildAlphaIndexFor([], cfg.indexId, cfg.prefix);
+    return;
+  }
+  renderLibraryGroups(cfg, target, list, sort);
+}
+
+function renderLibraryGroups(cfg, target, list, sort) {
+  const byName = (a, b) => a.name.localeCompare(b.name);
+  const added = (a, b) => (a.created_at || '').localeCompare(b.created_at || '') || a.id - b.id;
+  let sorted, groupOf;
+  if (sort === 'newest' || sort === 'oldest') {
+    sorted = [...list].sort(sort === 'newest' ? (a, b) => added(b, a) : added);
+    groupOf = it => {
+      if (!it.created_at) return { key: '', label: 'Date unknown' };
+      const d = new Date(it.created_at.slice(0, 10) + 'T12:00:00');
+      return { key: it.created_at.slice(0, 7), label: d.toLocaleString('default', { month: 'long', year: 'numeric' }) };
+    };
+  } else if (sort === 'most' || sort === 'least') {
+    const times = it => Number(it.practice_count) || 0;
+    const reps = it => Number(it.rep_count) || 0;
+    const dir = sort === 'most' ? -1 : 1;
+    sorted = [...list].sort((a, b) => dir * (times(a) - times(b)) || dir * (reps(a) - reps(b)) || byName(a, b));
+    groupOf = it => ({ key: String(times(it)), label: `${times(it)}× practised` });
+  } else if (sort === 'source') {
+    // Named sources A–Z, then items without a source.
+    sorted = [...list].sort((a, b) => {
+      const ka = sourceKey(a.source), kb = sourceKey(b.source);
+      if (!ka !== !kb) return ka ? -1 : 1;
+      return sourceLabel(a.source).localeCompare(sourceLabel(b.source)) || byName(a, b);
+    });
+    groupOf = it => sourceKey(it.source)
+      ? { key: sourceKey(it.source), label: sourceLabel(it.source) }
+      : { key: LIB_NONE, label: 'No source' };
+  } else {
+    sorted = [...list].sort(byName);
+    groupOf = it => { const l = it.name[0].toUpperCase(); return { key: l, label: l }; };
+  }
+
+  const groups = [];
+  sorted.forEach(it => {
+    const g = groupOf(it);
+    const last = groups[groups.length - 1];
+    if (last && last.key === g.key) last.items.push(it);
+    else groups.push({ ...g, items: [it] });
+  });
+
+  // The A–Z rail jumps to the first group starting with each letter (name
+  // or source sorts only; it has nothing to point at for dates).
+  const letters = [];
+  const indexable = sort === 'name' || sort === 'source';
+  target.innerHTML = groups.map(g => {
+    const letter = (g.label[0] || '').toUpperCase();
+    let id = '';
+    if (indexable && g.key !== LIB_NONE && /^[A-Z]$/.test(letter) && !letters.includes(letter)) {
+      letters.push(letter);
+      id = ` id="${cfg.prefix}-${letter}"`;
+    }
+    const count = sort === 'name' ? '' : `<span class="lib-group-count">${g.items.length}</span>`;
+    return `<div class="tricks-letter-heading"${id}>${escapeHTML(g.label)}${count}</div>` +
+      g.items.map(cfg.card).join('');
+  }).join('');
+  buildAlphaIndexFor(letters, cfg.indexId, cfg.prefix);
 }
 
 // ---- IDEAS PAGE ----
